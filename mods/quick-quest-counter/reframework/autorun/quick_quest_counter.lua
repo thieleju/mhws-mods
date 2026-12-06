@@ -5,6 +5,7 @@ local lobby = require("quick_quest_counter.lobby")
 local notify = require("quick_quest_counter.notify")
 local input = require("quick_quest_counter.input")
 local card = require("quick_quest_counter.card")
+local nameplate = require("quick_quest_counter.nameplate")
 
 local CONFIG_PATH = "quick_quest_counter/config.json"
 local MIN_SEARCH_INTERVAL = 1
@@ -28,6 +29,8 @@ local DEFAULTS = {
     key_combo = { 0x11, 0x4A },  -- Ctrl + J
     cards_hidden = false,
     chat_message = true,         -- chat line when cards are shown / hidden
+    nameplate_icon_mode = 3,     -- quest icon on lobby nameplates: 1 off, 2 detail view (L1), 3 always
+    nameplate_icon_offset = -34, -- horizontal shift of the icon in the normal nameplate view
     toggle_key_combo = { 0x11, 0x48 }, -- Ctrl + H
     toggle_pad_combo = input.pad_bit("L2") | input.pad_bit("R2"),
 }
@@ -37,6 +40,10 @@ config.key_combo = input.sanitize_keys(config.key_combo)
 config.toggle_key_combo = input.sanitize_keys(config.toggle_key_combo)
 config.pad_combo = math.tointeger(config.pad_combo) or 0
 config.toggle_pad_combo = math.tointeger(config.toggle_pad_combo) or 0
+config.nameplate_icon_mode = math.tointeger(config.nameplate_icon_mode) or DEFAULTS.nameplate_icon_mode
+if config.nameplate_icon_mode < 1 or config.nameplate_icon_mode > #nameplate.MODE_LABELS then
+    config.nameplate_icon_mode = DEFAULTS.nameplate_icon_mode
+end
 local function save_config() json.dump_file(CONFIG_PATH, config) end
 save_config()
 
@@ -106,6 +113,7 @@ end
 local function process_rows(rows)
     names.refresh_language()
     state.rows = rows
+    nameplate.set_rows(rows)
     local ids = {}
     for _, row in ipairs(rows) do ids[row.session_id] = true end
     if state.armed and state.current_count > 0 and #rows > 0 then
@@ -417,8 +425,10 @@ end
 local function draw_developer_options()
     if not imgui.tree_node("Developer options") then return false end
     local changed = slider("Scan interval (s)", "search_interval", MIN_SEARCH_INTERVAL, 120)
+    changed = slider("Nameplate icon offset", "nameplate_icon_offset", -100, 50) or changed
     imgui.text("Native card: " .. card.status .. (card.error and (" - " .. card.error) or "")
         .. string.format(" | GUI updates: %d | slots built: %d", card.hook_calls, card.built))
+    imgui.text("Nameplate icons: " .. nameplate.status .. (nameplate.error and (" - " .. nameplate.error) or ""))
     imgui.text(string.format("Status: %s | listed: %d | cards: %d",
         state.blocked and ("paused (" .. state.blocked .. ")") or (lobby.request.pending and "searching" or "idle"),
         #state.rows, card.available() and #card.visible_list() or 0))
@@ -460,6 +470,11 @@ local function draw_options()
     if not lobby.join_available then
         imgui.text_colored("Quick join unavailable: required game methods not found.", ERROR_COLOR)
     end
+    imgui.text("Quest icon on player nameplates:")
+    imgui.same_line()
+    imgui.set_next_item_width(220)
+    local mode_changed, mode = imgui.combo("##nameplate_icon_mode", config.nameplate_icon_mode, nameplate.MODE_LABELS)
+    if mode_changed then config.nameplate_icon_mode = mode changed = true end
 
     changed = draw_shortcuts() or changed
 
@@ -491,7 +506,7 @@ local function draw_settings()
 end
 
 local INIT_RETRY_SECONDS = 5
-local core_ready, card_ready, next_init = false, false, 0
+local core_ready, card_ready, nameplate_ready, next_init = false, false, false, 0
 
 local function try_init()
     if not core_ready then
@@ -517,13 +532,22 @@ local function try_init()
             util.log_once("card:" .. card.error, "native quest card unavailable (retrying): " .. card.error)
         end
     end
+    if not nameplate_ready then
+        local ok, err = pcall(nameplate.init, config)
+        if ok then
+            nameplate_ready = true
+        else
+            nameplate.status = "unavailable (retrying)"
+            util.log_once("nameplate:" .. util.text(err), "nameplate icons unavailable (retrying): " .. util.text(err))
+        end
+    end
 end
 
 if config.card_anchor_x > -99999 then
     card.anchor_x, card.anchor_y = config.card_anchor_x, config.card_anchor_y
 end
 re.on_frame(function()
-    if not (core_ready and card_ready) then
+    if not (core_ready and card_ready and nameplate_ready) then
         local now = os.clock()
         if now >= next_init then
             next_init = now + INIT_RETRY_SECONDS

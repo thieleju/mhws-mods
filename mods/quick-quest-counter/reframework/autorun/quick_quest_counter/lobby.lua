@@ -188,6 +188,8 @@ local function read_hunter(item)
     }
     local ok, name = pcall(util.field, item, "name")
     hunter.name = ok and util.clean_string(name, 32) or nil
+    local id_ok, short_id = pcall(util.field, item, "shortHunterId")
+    hunter.short_id = id_ok and util.clean_string(short_id, 32) or nil
     if not util.whole(hunter.hr) or hunter.hr < 0 or hunter.hr > 9999 then return nil end
     if not util.whole(hunter.weapon) or hunter.weapon < 0 or hunter.weapon > 13 then hunter.weapon = nil end
     if fields.reserve_weapon then

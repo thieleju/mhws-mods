@@ -12,6 +12,7 @@ Watches the lobby quest board in the background and shows new quests as cards on
 - Quick join: hold the shortcut to join the selected quest; a bar on the card shows the hold progress
 - Cards that fill up show "Full" for a moment and then disappear
 - Filters: only quests that have not departed yet, hide password-protected quests, minimum host HR
+- Quest icon on lobby nameplates: players who are in a found quest get its quest icon next to their name (full icon for the host, half icon for members), always or only in the detail view (L1)
 - Separate controller and keyboard shortcuts, set up in the REFramework menu
 
 ## Installation
@@ -26,9 +27,5 @@ Watches the lobby quest board in the background and shows new quests as cards on
   - Quick join (hold): Options/Menu or Ctrl + J
 - Shortcuts: click `Bind` next to Controller or Keyboard, press the combination and release it; `Cancel` stops binding, `Clear` removes it
 - When `Enabled` is off, the mod stops scanning, hides the cards and hides its other options
-- `Lobby quests` lists every quest found in the last scan, `Developer options` holds the scan interval and status information
+- `Lobby quests` lists every quest found in the last scan, `Developer options` holds the scan interval, the nameplate icon offset and status information
 - Settings are saved automatically to `reframework/data/quick_quest_counter/config.json`
-
-## How it works
-
-The mod runs the same lobby quest search the quest counter uses (`app.NetworkRequestManager.searchSession`) and reads the results when the search callback arrives. The cards are copies of a chat HUD card (`app.GUI020100`), filled with the quest data. Quick join hands the selected search result to the game's own accept function (`app.GUIManager.acceptQuestFromSearchResult`), so the game still checks whether you can join.
