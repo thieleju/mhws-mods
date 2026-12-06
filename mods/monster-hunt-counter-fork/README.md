@@ -27,8 +27,3 @@ Fork of **Monster Hunt Counter v1.0.1** (original author: [combolee](https://www
 
 - Download from GitHub Releases and ensure `MonsterHuntCounterFork.lua` is placed under `reframework/autorun`
 - Remove the original `Monster_Hunt_Counter_v1.0.1.lua` so the counts are not shown twice
-
-## Usage
-
-- Open the REFramework menu and configure the mod under `MonsterHuntCounterFork`
-- Settings are saved automatically to `reframework/data/MonsterHuntCounterFork.json`

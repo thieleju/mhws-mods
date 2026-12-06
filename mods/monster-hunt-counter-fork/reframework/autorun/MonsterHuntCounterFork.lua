@@ -817,6 +817,13 @@ re.on_frame(function()
     end
     if frame<POLL_FRAMES then return end
     frame=0
+    if not enabled then
+        -- Mod disabled: no scanning; labels are hidden by update_labels().
+        -- Reset state so the next enable takes a fresh hunt-count snapshot.
+        icons, counts = {}, {}
+        grid_was_open, category_seen = false, nil
+        return
+    end
     local ok,err=pcall(scan_icons)
     if not ok then
         icons={}
@@ -832,9 +839,11 @@ end)
 if re.on_draw_ui and imgui then
     re.on_draw_ui(function()
         if not imgui.tree_node('MonsterHuntCounterFork') then return end
-        if imgui.button(enabled and 'Quest icon counts: ON' or 'Quest icon counts: OFF') then
-            enabled=not enabled; settings_changed()
+        local ok_cb,changed_cb,v_cb=pcall(imgui.checkbox,'Enable mod',enabled)
+        if ok_cb and changed_cb==true and type(v_cb)=='boolean' then
+            enabled=v_cb; settings_changed()
         end
+        if not enabled then imgui.tree_pop(); return end
         if imgui.button('Font size: '..({'Small','Normal','Large'})[text_size]) then
             text_size=text_size%3+1; settings_changed()
         end
