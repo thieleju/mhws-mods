@@ -1,0 +1,7 @@
+{
+  "name": "quick-quest-counter",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "MOD_NAME=quick-quest-counter node ../../build.js"
+  }
+}

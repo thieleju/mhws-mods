@@ -81,15 +81,22 @@ if (fs.existsSync(modinfoPath)) {
   archive.file(modinfoPath, { name: "modinfo.ini" });
 }
 
-// include all Lua scripts in reframework/autorun
+// include all Lua scripts in reframework/autorun, including module subfolders
+function addLuaFiles(dir, zipDir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    const zipPath = `${zipDir}/${entry.name}`;
+    if (entry.isDirectory()) {
+      addLuaFiles(fullPath, zipPath);
+    } else if (entry.name.endsWith(".lua")) {
+      archive.file(fullPath, { name: zipPath });
+    }
+  }
+}
+
 const autorunPath = path.join(modPath, "reframework", "autorun");
 if (fs.existsSync(autorunPath)) {
-  const files = fs.readdirSync(autorunPath).filter((f) => f.endsWith(".lua"));
-  files.forEach((file) => {
-    archive.file(path.join(autorunPath, file), {
-      name: `reframework/autorun/${file}`,
-    });
-  });
+  addLuaFiles(autorunPath, "reframework/autorun");
 } else {
   console.warn(`⚠ No reframework/autorun folder found for ${modName}`);
 }

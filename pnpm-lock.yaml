@@ -196,6 +196,8 @@ importers:
 
   mods/monster-hunt-counter-fork: {}
 
+  mods/quick-quest-counter: {}
+
   mods/skill-uptime-tracker: {}
 
   mods/split-damage-numbers: {}

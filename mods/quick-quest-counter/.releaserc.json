@@ -1,0 +1,43 @@
+{
+  "branches": ["main"],
+  "tagFormat": "quick-quest-counter-v${version}",
+  "extends": "semantic-release-monorepo",
+  "plugins": [
+    "@semantic-release/commit-analyzer",
+    "@semantic-release/release-notes-generator",
+    [
+      "@semantic-release/changelog",
+      {
+        "changelogFile": "CHANGELOG.md"
+      }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "prepareCmd": "MOD_NAME=quick-quest-counter VERSION=${nextRelease.version} node ../../build.js && MOD_NAME=quick-quest-counter node ../../update-readme.js && git add ../../README.md"
+      }
+    ],
+    [
+      "@semantic-release/git",
+      {
+        "assets": [
+          "CHANGELOG.md",
+          "package.json",
+          "modinfo.ini"
+        ],
+        "message": "chore(quick-quest-counter): release v${nextRelease.version} [skip ci]"
+      }
+    ],
+    [
+      "@semantic-release/github",
+      {
+        "assets": [
+          {
+            "path": "dist/*.zip",
+            "label": "quick-quest-counter-v${nextRelease.version}.zip"
+          }
+        ]
+      }
+    ]
+  ]
+}
