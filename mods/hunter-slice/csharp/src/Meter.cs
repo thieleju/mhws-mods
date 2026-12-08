@@ -1,0 +1,257 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace HunterSlice;
+
+static class Meter
+{
+    const int MaxPlotPoints = 20000;
+
+    static readonly Dictionary<ulong, MeterPlayer> s_members = [];
+    static MeterView s_view = NewView();
+    static MeterView s_snapshot;
+    static int s_windowSecondsCount;
+
+    public static int PlotVersion;
+
+    public static MeterView Current => s_snapshot ?? s_view;
+    public static IEnumerable<MeterPlayer> Members => s_members.Values;
+
+    static MeterView NewView() => new() { TimeElapsed = GameState.TimeElapsed };
+
+    public static void Reset()
+    {
+        s_members.Clear();
+        s_view = NewView();
+        s_snapshot = null;
+        s_windowSecondsCount = 0;
+        PlotVersion++;
+    }
+
+    static string ColorSlot(PartyMember member)
+    {
+        if (member.IsMyself) return "self";
+        if (member.IsNpc) return "npc";
+        return member.Index.ToString(CultureInfo.InvariantCulture);
+    }
+
+    public static void HandleMemberJoin(PartyMember member)
+    {
+        if (s_members.ContainsKey(member.Id)) return;
+        var player = new MeterPlayer
+        {
+            Id = member.Id,
+            Member = member,
+            Name = member.Name,
+            Damage = member.Damage,
+            Weapon = member.Weapon,
+            HunterRank = member.HunterRank,
+            IsUser = member.IsMyself,
+            IsNpc = member.IsNpc,
+            ColorSlot = ColorSlot(member),
+            JoinedAt = GameState.TimeElapsed,
+            FirstHitAt = member.Damage > 0 ? GameState.TimeElapsed : -1,
+        };
+        s_members[member.Id] = player;
+        s_view.Players.Add(player);
+        PlotVersion++;
+        Log.Debug(string.Format(CultureInfo.InvariantCulture, "added player {0} | {1:F2} to party", member.Name, player.JoinedAt));
+    }
+
+    public static void HandleMemberLeave(PartyMember member)
+    {
+        if (!s_members.TryGetValue(member.Id, out var player)) return;
+        s_members.Remove(member.Id);
+        s_view.Players.Remove(player);
+        PlotVersion++;
+        Log.Debug("removed player " + member.Name + " from party");
+    }
+
+    static void AddCurrentParty()
+    {
+        foreach (var member in Player.Party.Values) HandleMemberJoin(member);
+    }
+
+    static void ResetMembers()
+    {
+        s_members.Clear();
+        s_view.Players.Clear();
+        PlotVersion++;
+    }
+
+    static double CalculateDps(MeterPlayer player)
+    {
+        double elapsed = s_view.TimeElapsed;
+        double time = Config.DpsStrategy switch
+        {
+            "RelativeToQuest" => elapsed,
+            "RelativeToFirstHit" => elapsed - Math.Min(elapsed, player.FirstHitAt),
+            _ => elapsed - Math.Min(elapsed, player.JoinedAt),
+        };
+        return player.Damage / Math.Max(1, time);
+    }
+
+    static void AddDamageHistory(MeterPlayer player, int damage)
+    {
+        int size = Math.Max(1, (int)Math.Floor(Config.PlotSamplingSeconds));
+        while (player.DamageHistory.Count >= size) player.DamageHistory.RemoveAt(0);
+        player.DamageHistory.Add(damage);
+    }
+
+    static double PlotValue(MeterPlayer player) => Config.PlotStrategy switch
+    {
+        "TotalDamage" => player.Damage,
+        "MovingAverageDamagePerSecond" =>
+            (player.Damage - (player.DamageHistory.Count > 0 ? player.DamageHistory[0] : 0)) / Config.PlotSamplingSeconds,
+        _ => player.Dps,
+    };
+
+    static void DiscardOldPoints(MeterPlayer player)
+    {
+        double window = Config.PlotWindowSeconds;
+        int first = 0;
+        while (first < player.PlotX.Count && s_view.TimeElapsed - player.PlotX[first] > window) first++;
+        if (first == 0) return;
+        player.PlotX.RemoveRange(0, first);
+        player.PlotY.RemoveRange(0, first);
+    }
+
+    static void AddPlotPoint(MeterPlayer player)
+    {
+        player.PlotX.Add(s_view.TimeElapsed);
+        player.PlotY.Add(PlotValue(player));
+        if (Config.DiscardOldPlots) DiscardOldPoints(player);
+        if (player.PlotX.Count > MaxPlotPoints)
+        {
+            Thin(player.PlotX);
+            Thin(player.PlotY);
+        }
+    }
+
+    static void Thin(List<double> values)
+    {
+        double last = values[^1];
+        int count = 0;
+        for (int i = 0; i < values.Count; i += 2) values[count++] = values[i];
+        values.RemoveRange(count, values.Count - count);
+        values.Add(last);
+    }
+
+    static void Recalculate()
+    {
+        double sampling = Config.PlotSamplingSeconds;
+        int secondsCount = (int)Math.Floor(s_view.TimeElapsed % sampling);
+        bool hasBeenOneSecond = secondsCount != s_windowSecondsCount;
+        s_windowSecondsCount = secondsCount;
+
+        double total = 0;
+        foreach (var player in s_members.Values) total += player.Member.Damage;
+
+        double maxAxisY = 5;
+        foreach (var player in s_members.Values)
+        {
+            player.Percentage = total > 0 ? player.Member.Damage / total * 100 : 0;
+            if (hasBeenOneSecond) AddDamageHistory(player, player.Damage);
+            double newDps = CalculateDps(player);
+            player.IsIncreasing = newDps > player.Dps;
+            player.Dps = newDps;
+            player.Weapon = player.Member.Weapon;
+            player.HunterRank = player.Member.HunterRank;
+            AddPlotPoint(player);
+            foreach (double y in player.PlotY)
+            {
+                if (y > maxAxisY) maxAxisY = y;
+            }
+        }
+        s_view.MaxPlotValue = maxAxisY;
+        s_view.Players.Sort((a, b) =>
+        {
+            if (a.Damage != b.Damage) return b.Damage.CompareTo(a.Damage);
+            return string.CompareOrdinal(a.Id.ToString(CultureInfo.InvariantCulture), b.Id.ToString(CultureInfo.InvariantCulture));
+        });
+        PlotVersion++;
+    }
+
+    public static void HandleDamageDealt(PartyMember member)
+    {
+        if (member.Damage <= 0) return;
+        if (!s_members.TryGetValue(member.Id, out var player)) return;
+        if (player.Damage <= 0) player.FirstHitAt = GameState.TimeElapsed;
+        player.Damage = member.Damage;
+    }
+
+    public static void HandleQuestStart(Quest quest)
+    {
+        s_snapshot = null;
+        ResetMembers();
+        AddCurrentParty();
+        s_view.MaxDeaths = quest.MaxDeaths;
+        s_view.Deaths = quest.Deaths;
+    }
+
+    public static void HandleQuestEnd(Quest _, double timeElapsed)
+    {
+        s_view.TimeElapsed = timeElapsed;
+        Recalculate();
+        s_snapshot = s_view;
+        s_members.Clear();
+        s_view = NewView();
+        PlotVersion++;
+    }
+
+    public static void HandleStageUpdate()
+    {
+        if (GameState.Quest != null) return;
+        s_snapshot = null;
+        ResetMembers();
+        AddCurrentParty();
+        s_view.MaxDeaths = 0;
+    }
+
+    public static void HandleTimeElapsedChange(double timeElapsed)
+    {
+        const double precision = 0.5;
+        double lastUpdate = s_view.TimeElapsed % precision;
+        double newUpdate = timeElapsed % precision;
+        s_view.TimeElapsed = timeElapsed;
+        if (newUpdate < lastUpdate) Recalculate();
+    }
+
+    public static void Update()
+    {
+        if (GameState.Quest == null) return;
+        s_view.Deaths = GameState.Quest.Deaths;
+        s_view.MaxDeaths = GameState.Quest.MaxDeaths;
+    }
+}
+
+sealed class MeterPlayer
+{
+    public ulong Id;
+    public PartyMember Member;
+    public string Name;
+    public int Damage;
+    public int Weapon;
+    public int HunterRank;
+    public bool IsUser;
+    public bool IsNpc;
+    public string ColorSlot;
+    public double JoinedAt;
+    public double FirstHitAt;
+    public double Dps;
+    public double Percentage;
+    public bool IsIncreasing;
+    public readonly List<double> PlotX = [];
+    public readonly List<double> PlotY = [];
+    public readonly List<int> DamageHistory = [];
+}
+
+sealed class MeterView
+{
+    public readonly List<MeterPlayer> Players = [];
+    public double TimeElapsed;
+    public int Deaths;
+    public int MaxDeaths;
+    public double MaxPlotValue = 5;
+}

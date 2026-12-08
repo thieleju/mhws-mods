@@ -194,6 +194,8 @@ importers:
 
   mods/draw-weapon-everywhere: {}
 
+  mods/hunter-slice: {}
+
   mods/monster-hunt-counter-fork: {}
 
   mods/quick-quest-counter: {}

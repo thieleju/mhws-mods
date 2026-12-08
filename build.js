@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const archiver = require("archiver");
+const { execSync } = require("child_process");
 
 const modName = process.env.MOD_NAME;
 if (!modName) {
@@ -61,7 +62,19 @@ if (fs.existsSync(modinfoPath)) {
   console.warn(`⚠ No modinfo.ini found for ${modName}, skipping update.`);
 }
 
-// --- 3) Create ZIP archive ---
+// --- 3) Generate build outputs (optional "generate" script in the mod's package.json) ---
+let modScripts = {};
+try {
+  modScripts = JSON.parse(fs.readFileSync(modPkgPath, "utf-8")).scripts || {};
+} catch (e) {
+  // no package.json: nothing to generate
+}
+if (modScripts.generate) {
+  console.log(`▶ Running generate script: ${modScripts.generate}`);
+  execSync("pnpm run generate", { cwd: modPath, stdio: "inherit" });
+}
+
+// --- 4) Create ZIP archive ---
 const zipFile = path.join(distRoot, `${modName}-v${version}.zip`);
 const output = fs.createWriteStream(zipFile);
 const archive = archiver("zip", { zlib: { level: 9 } });
@@ -81,22 +94,28 @@ if (fs.existsSync(modinfoPath)) {
   archive.file(modinfoPath, { name: "modinfo.ini" });
 }
 
-// include all Lua scripts in reframework/autorun, including module subfolders
-function addLuaFiles(dir, zipDir) {
+// include third-party notices (if exists)
+const noticesPath = path.join(modPath, "THIRD_PARTY_NOTICES.md");
+if (fs.existsSync(noticesPath)) {
+  archive.file(noticesPath, { name: "THIRD_PARTY_NOTICES.md" });
+}
+
+// include everything under reframework/ (Lua scripts, plugins, fonts, images, data files)
+function addFiles(dir, zipDir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const fullPath = path.join(dir, entry.name);
     const zipPath = `${zipDir}/${entry.name}`;
     if (entry.isDirectory()) {
-      addLuaFiles(fullPath, zipPath);
-    } else if (entry.name.endsWith(".lua")) {
+      addFiles(fullPath, zipPath);
+    } else if (entry.isFile() && !entry.name.endsWith(".tmp")) {
       archive.file(fullPath, { name: zipPath });
     }
   }
 }
 
-const autorunPath = path.join(modPath, "reframework", "autorun");
-if (fs.existsSync(autorunPath)) {
-  addLuaFiles(autorunPath, "reframework/autorun");
+const reframeworkPath = path.join(modPath, "reframework");
+if (fs.existsSync(path.join(reframeworkPath, "autorun"))) {
+  addFiles(reframeworkPath, "reframework");
 } else {
   console.warn(`⚠ No reframework/autorun folder found for ${modName}`);
 }

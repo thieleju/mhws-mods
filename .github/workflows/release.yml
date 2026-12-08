@@ -42,6 +42,12 @@ jobs:
             exit 1
           fi
 
+      - name: Setup .NET (mods with a C# plugin)
+        if: hashFiles(format('mods/{0}/csharp/*.csproj', github.event.inputs.mod)) != ''
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
       - name: Install dependencies (workspace)
         run: pnpm install --frozen-lockfile
 

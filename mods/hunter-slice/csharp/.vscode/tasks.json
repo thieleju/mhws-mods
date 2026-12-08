@@ -1,0 +1,20 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "hunter_slice: build + deploy",
+      "type": "shell",
+      "command": "\"${DOTNET_ROOT:-$HOME/.dotnet}/dotnet\"",
+      "args": ["build", "-nologo", "${workspaceFolder}/HunterSlice.csproj"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "hunter_slice: watch (hot reload)",
+      "type": "shell",
+      "command": "${workspaceFolder}/watch.sh",
+      "isBackground": true,
+      "problemMatcher": "$msCompile"
+    }
+  ]
+}

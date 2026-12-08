@@ -1,0 +1,10 @@
+[*.cs]
+# src/ is not a namespace: merge-cs.js merges all files into one HunterSlice.cs
+dotnet_style_namespace_match_folder = false
+dotnet_diagnostic.IDE0130.severity = none
+
+# LibraryImport needs a source generator and unsafe code, REFramework's compiler has neither
+dotnet_diagnostic.SYSLIB1054.severity = none
+
+# GenerateAssemblyInfo is off on purpose
+dotnet_diagnostic.CA1016.severity = none

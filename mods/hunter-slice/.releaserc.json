@@ -1,0 +1,43 @@
+{
+  "branches": ["main"],
+  "tagFormat": "hunter-slice-v${version}",
+  "extends": "semantic-release-monorepo",
+  "plugins": [
+    "@semantic-release/commit-analyzer",
+    "@semantic-release/release-notes-generator",
+    [
+      "@semantic-release/changelog",
+      {
+        "changelogFile": "CHANGELOG.md"
+      }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "prepareCmd": "MOD_NAME=hunter-slice VERSION=${nextRelease.version} node ../../build.js && MOD_NAME=hunter-slice node ../../update-readme.js && git add ../../README.md"
+      }
+    ],
+    [
+      "@semantic-release/git",
+      {
+        "assets": [
+          "CHANGELOG.md",
+          "package.json",
+          "modinfo.ini"
+        ],
+        "message": "chore(hunter-slice): release v${nextRelease.version} [skip ci]"
+      }
+    ],
+    [
+      "@semantic-release/github",
+      {
+        "assets": [
+          {
+            "path": "dist/*.zip",
+            "label": "hunter-slice-v${nextRelease.version}.zip"
+          }
+        ]
+      }
+    ]
+  ]
+}

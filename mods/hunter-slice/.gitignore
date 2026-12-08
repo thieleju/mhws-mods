@@ -1,0 +1,15 @@
+# C# build output
+csharp/bin/
+csharp/obj/
+# release build output of scripts/build-plugin.js (packed into the release zip)
+reframework/plugins/
+.cache/
+# written at runtime by the mod
+reframework/data/hunter_slice/live/
+reframework/data/hunter_slice/config.json
+# IDE / user files
+.vs/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
