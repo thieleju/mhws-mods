@@ -1,56 +1,42 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Dev build for IntelliSense; Debug builds deploy the merged source to the game (MHWILDS_DIR or the Steam default). -->
+  <!-- NativeAOT REFramework plugin, built by scripts/build-native.js -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
     <LangVersion>12</LangVersion>
     <Nullable>disable</Nullable>
-    <ImplicitUsings>disable</ImplicitUsings>
-    <!-- REFramework's runtime compiler does not allow unsafe code -->
-    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
-    <DefineConstants>$(DefineConstants);REFRAMEWORK;MONSTERHUNTERWILDS;MHWILDS</DefineConstants>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
-    <NoWarn>$(NoWarn);MSB3270;CS8981</NoWarn>
-
-    <GameDir Condition="'$(MHWILDS_DIR)' != ''">$(MHWILDS_DIR)/</GameDir>
-    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/MonsterHunterWilds/</GameDir>
-    <PluginsDir>$(GameDir)reframework/plugins/</PluginsDir>
-    <SourceDeployFile>$(PluginsDir)source/HunterSlice.cs</SourceDeployFile>
-    <RefPluginsDir Condition="'$(RefPluginsDir)' == ''">$(PluginsDir)</RefPluginsDir>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>HunterSlice</AssemblyName>
-    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <EventSourceSupport>false</EventSourceSupport>
+    <NoWarn>$(NoWarn);MSB3270</NoWarn>
+    <RefPluginsDir>$(MSBuildThisFileDirectory)../.cache/nightly-01466/reframework/plugins/</RefPluginsDir>
+    <LuaLib>$(MSBuildThisFileDirectory)../.cache/lua/lua54.lib</LuaLib>
   </PropertyGroup>
 
   <ItemGroup>
-    <PluginSource Include="src\**\*.cs" />
-    <Compile Include="@(PluginSource)" />
+    <Reference Include="Hexa.NET.ImGui" HintPath="$(RefPluginsDir)managed/dependencies/Hexa.NET.ImGui.dll" />
+    <Reference Include="HexaGen.Runtime" HintPath="$(RefPluginsDir)managed/dependencies/HexaGen.Runtime.dll" />
+    <DirectPInvoke Include="lua54" />
+    <NativeLibrary Include="$(LuaLib)" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Reference Include="REFramework.NET">
-      <HintPath>$(RefPluginsDir)REFramework.NET.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="REFCoreDeps">
-      <HintPath>$(RefPluginsDir)managed/dependencies/REFCoreDeps.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="Hexa.NET.ImGui">
-      <HintPath>$(RefPluginsDir)managed/dependencies/Hexa.NET.ImGui.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="HexaGen.Runtime">
-      <HintPath>$(RefPluginsDir)managed/dependencies/HexaGen.Runtime.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="$(RefPluginsDir)managed/generated/*.dll" Condition="Exists('$(RefPluginsDir)managed/generated')">
-      <Private>false</Private>
-    </Reference>
+  <!-- cross build on Linux: lld-link with the Windows libraries from `xwin splat` (WINLIBS_DIR) -->
+  <PropertyGroup Condition="'$(OS)' != 'Windows_NT'">
+    <DisableUnsupportedError>true</DisableUnsupportedError>
+    <IlcUseEnvironmentalTools>true</IlcUseEnvironmentalTools>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OS)' != 'Windows_NT'">
+    <AdditionalNativeLibraryDirectories Include="$(WINLIBS_DIR)/crt/lib/x86_64;$(WINLIBS_DIR)/sdk/lib/um/x86_64;$(WINLIBS_DIR)/sdk/lib/ucrt/x86_64" />
+    <LinkerArg Include="/ignore:4099" />
   </ItemGroup>
-
-  <Target Name="DeployToReframework" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug'">
-    <Exec Command="node &quot;$(MSBuildThisFileDirectory)../scripts/merge-cs.js&quot; &quot;$(SourceDeployFile)&quot;" />
+  <Target Name="UseLldLink" AfterTargets="SetupOSSpecificProps" Condition="'$(OS)' != 'Windows_NT'">
+    <PropertyGroup>
+      <CppLinker>lld-link</CppLinker>
+    </PropertyGroup>
   </Target>
 </Project>

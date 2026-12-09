@@ -2,8 +2,8 @@
   "name": "hunter-slice",
   "version": "1.0.0",
   "scripts": {
-    "generate": "node scripts/build-plugin.js",
+    "generate": "node scripts/build-native.js",
     "build": "MOD_NAME=hunter-slice node ../../build.js",
-    "link": "sh scripts/link-game.sh"
+    "deploy-game": "node scripts/build-native.js --deploy"
   }
 }

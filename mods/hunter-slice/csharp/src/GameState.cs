@@ -7,7 +7,7 @@ namespace HunterSlice;
 
 static class GameState
 {
-    const int MonsterMagic = 0x6D0045; // UTF-16 "Em"
+    const int MonsterMagic = 0x6D0045;
 
     public static Quest Quest;
     public static double TimeElapsed;

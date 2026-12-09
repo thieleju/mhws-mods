@@ -114,10 +114,10 @@ function addFiles(dir, zipDir) {
 }
 
 const reframeworkPath = path.join(modPath, "reframework");
-if (fs.existsSync(path.join(reframeworkPath, "autorun"))) {
+if (fs.existsSync(reframeworkPath)) {
   addFiles(reframeworkPath, "reframework");
 } else {
-  console.warn(`⚠ No reframework/autorun folder found for ${modName}`);
+  console.warn(`⚠ No reframework folder found for ${modName}`);
 }
 
 archive.finalize();

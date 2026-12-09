@@ -45,7 +45,7 @@ sealed class AddressMap
                 {
                     map.Addresses[fields[1]] = ParseNumber(fields[2]);
                 }
-                else if (fields[0] == "Offset" || fields[0] == "Instruction")
+                else if (fields[0] is "Offset" or "Instruction")
                 {
                     var tokens = fields[2].Split(OffsetSeparators, StringSplitOptions.RemoveEmptyEntries);
                     var chain = new int[tokens.Length];

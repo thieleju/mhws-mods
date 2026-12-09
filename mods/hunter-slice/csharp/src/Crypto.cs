@@ -46,7 +46,7 @@ static class Crypto
         if (!Mem.StaticBytes("Encryption::Key", key) || !Mem.StaticBytes("Encryption::Round", round)) return false;
         bool allZero = true;
         for (int i = 0; i < 8; i++) if (key[i] != 0) allZero = false;
-        if (allZero) return false; // not initialised yet while the game is starting
+        if (allZero) return false;
         s_key = key;
         s_round = round;
         s_vectorsMap = AddressMap.Active;

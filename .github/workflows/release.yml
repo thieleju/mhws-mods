@@ -12,7 +12,51 @@ permissions:
   contents: write
 
 jobs:
+  # native plugins (scripts/build-native.js) are built on Windows and handed to the release job
+  native-plugin:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check for a native plugin
+        id: native
+        run: |
+          if [ -f "mods/${{ github.event.inputs.mod }}/scripts/build-native.js" ]; then
+            echo "present=true" >> $GITHUB_OUTPUT
+          else
+            echo "present=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Setup Node.js
+        if: steps.native.outputs.present == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup .NET
+        if: steps.native.outputs.present == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build native plugin
+        if: steps.native.outputs.present == 'true'
+        run: node "mods/${{ github.event.inputs.mod }}/scripts/build-native.js"
+
+      - name: Upload native plugin
+        if: steps.native.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-plugin
+          path: mods/${{ github.event.inputs.mod }}/reframework/plugins/*.dll
+          if-no-files-found: error
+
   release:
+    needs: native-plugin
     runs-on: ubuntu-latest
 
     steps:
@@ -42,11 +86,16 @@ jobs:
             exit 1
           fi
 
-      - name: Setup .NET (mods with a C# plugin)
-        if: hashFiles(format('mods/{0}/csharp/*.csproj', github.event.inputs.mod)) != ''
-        uses: actions/setup-dotnet@v4
+      - name: Download native plugin
+        if: hashFiles(format('mods/{0}/scripts/build-native.js', github.event.inputs.mod)) != ''
+        uses: actions/download-artifact@v4
         with:
-          dotnet-version: "10.0.x"
+          name: native-plugin
+          path: mods/${{ github.event.inputs.mod }}/reframework/plugins
+
+      - name: Mark the native plugin as prebuilt
+        if: hashFiles(format('mods/{0}/scripts/build-native.js', github.event.inputs.mod)) != ''
+        run: echo "PREBUILT_PLUGIN=1" >> $GITHUB_ENV
 
       - name: Install dependencies (workspace)
         run: pnpm install --frozen-lockfile

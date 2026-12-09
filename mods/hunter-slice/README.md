@@ -1,45 +1,48 @@
 # Hunter Slice - Monster Hunter Wilds Mod
 
-A overlay in the style of HunterPie's damage meter
+A damage meter overlay in the style of HunterPie.
 
 ## Requirements
 
-- [REFramework](https://github.com/praydog/REFramework-nightly/releases) nightly build with the C# API (`csharp-api.zip` from the same release, extracted into the game folder)
-- [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0), required by the REFramework C# API. On Linux/Proton it has to be installed in the game's prefix.
-- [reframework-d2d](https://github.com/cursey/reframework-d2d/releases)
+- [REFramework](https://github.com/praydog/REFramework-nightly/releases) nightly with plugin API 1.16 or newer (ImGui 1.92)
 
 ## Features
 
 - Damage, DPS and share of the party damage for every player, with HunterPie's colors and contribution bars
-- DPS graph: total damage, DPS, or moving average DPS. It can be limited to the last seconds.
+- DPS graph: total damage, DPS or moving average DPS, optionally limited to the last seconds
 - Raw attack, elemental attack and affinity next to the weapon icon
 - Works in multiplayer and with NPC support hunters
-- DPS can be counted from the quest start, from joining the quest, or from the first hit
-- Deaths and quest timer in the header
+- DPS counted from the quest start, from joining the quest or from the first hit
+- Quest timer and deaths in the header
+- Hunt history window: every finished quest with result, duration, carts, hunters, damage, DPS, stats and a damage graph
+- The game is read on a separate thread; the game's render thread only draws
 
 ## Installation
 
-- Download the zip from GitHub Releases and extract it into the game folder (the folder that contains `MonsterHunterWilds.exe`)
-- The zip contains:
-  - `reframework/autorun/hunter_slice.lua` and `reframework/autorun/hunter_slice/`: overlay and settings
-  - `reframework/plugins/managed/HunterSlice.dll`: memory scan, loaded by REFramework on game start
-  - `reframework/fonts/hunter_slice/` and `reframework/images/hunter_slice/`: font and icons
-  - `reframework/data/hunter_slice/maps/`: address maps
+Extract the zip from GitHub Releases into the game folder (the folder with `MonsterHunterWilds.exe`). It contains:
+
+- `reframework/plugins/HunterSlice.dll`: the plugin
+- `reframework/fonts/hunter_slice/`, `reframework/images/hunter_slice/`: font and icons
+- `reframework/data/hunter_slice/maps/`: address maps per game version
 
 ## Usage
 
-- Settings are in the REFramework menu under `Hunter Slice`
-- The meter shows up in hunting areas during a quest. `Move` lets you drag it with the mouse.
-- Size, opacity and player colors are under `Appearance`
-- If the game version has no address map, the mod shows a notice and stays inactive until an update adds one
-- Settings are saved automatically to `reframework/data/hunter_slice/config.json`
+- Settings: REFramework menu → `Script Generated UI` → `Hunter Slice`
+- The meter shows up in hunting areas and during quests
+- `Move` shows the full panel with test data; drag it with the mouse while the REFramework menu is open
+- `Hunt history` opens the history window (visible while the REFramework menu is open); hunts are saved in `reframework/data/hunter_slice/history/`
+- Without an address map for the current game version the mod shows a notice and stays inactive
+- Settings are saved to `reframework/data/hunter_slice/config.json`
 
 ## Development
 
-- `pnpm run link` replaces the mod files in the game folder with symlinks into this repository. Lua, fonts, images and maps are then edited here directly. To reload the Lua scripts, use `Reset scripts` in the REFramework menu.
-- `csharp/watch.sh` rebuilds on every save of `csharp/src/*.cs` and writes the merged plugin to the game's `reframework/plugins/source/HunterSlice.cs`. REFramework reloads it in the running game.
-- The game folder defaults to `~/.local/share/Steam/steamapps/common/MonsterHunterWilds`. You can override it with `MHWILDS_DIR`.
-- `pnpm run build` creates the release zip in `dist/`. It compiles the plugin (Release) against the pinned REFramework `csharp-api.zip` from `scripts/build-plugin.js` and needs the .NET 10 SDK. Do not install the zip into the development game folder: the DLL and the hot-reload source `plugins/source/HunterSlice.cs` would both run.
+`pnpm deploy-game` (in this folder) builds the plugin and copies it with fonts, icons and maps into the game. Restart the game afterwards; REFramework loads native plugins only at start. `pnpm run build` creates the release zip in `dist/`.
+
+- The game folder is `~/.local/share/Steam/steamapps/common/MonsterHunterWilds`, or `MHWILDS_DIR`
+- Needs the .NET 10 SDK and LLVM (`clang`, `llvm-lib`); on Windows also the Visual Studio C++ build tools
+- On Linux the DLL is cross-linked with `lld-link` and the Windows SDK/CRT libraries from [xwin](https://github.com/Jake-Shadle/xwin): `cargo install xwin && xwin --accept-license splat --output ~/.xwin` (or set `WINLIBS_DIR`)
+- The build downloads REFramework's `csharp-api.zip` (Hexa.NET.ImGui bindings) and Lua 5.4.3 (linked in to register the settings in REFramework's Lua state); both are pinned by checksum
+- Plugin errors appear in the game's `re2_framework_log.txt` with the prefix `[HunterSlice]`
 
 ## Credits
 

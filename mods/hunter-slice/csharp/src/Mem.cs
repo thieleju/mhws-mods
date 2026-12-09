@@ -12,21 +12,21 @@ static class Mem
     [DllImport("kernel32.dll")]
     static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, IntPtr size, IntPtr bytesRead);
 
-    static readonly IntPtr Self = new(-1); // GetCurrentProcess() pseudo handle
+    static readonly IntPtr Self = new(-1);
 
     public static ulong Base;
     public static ulong ImageSize;
     public static long ReadCount;
     public static string Failure;
 
-    static bool Plausible(ulong address) => address >= 0x10000 && address < 0x7FFFFFFFFFFF;
+    static bool Plausible(ulong address) => address is >= 0x10000 and < 0x7FFFFFFFFFFF;
 
     static bool Raw(ulong address, int size, out long value)
     {
         value = 0;
         if (!Plausible(address)) return false;
         ReadCount++;
-        return ReadProcessMemory(Self, new IntPtr((long)address), ref value, (IntPtr)size, IntPtr.Zero);
+        return ReadProcessMemory(Self, new IntPtr((long)address), ref value, size, IntPtr.Zero);
     }
 
     public static ulong Ptr(ulong address)
@@ -46,7 +46,7 @@ static class Mem
     {
         if (!Plausible(address) || length <= 0 || length > buffer.Length) return false;
         ReadCount++;
-        return ReadProcessMemory(Self, new IntPtr((long)address), buffer, (IntPtr)length, IntPtr.Zero);
+        return ReadProcessMemory(Self, new IntPtr((long)address), buffer, length, IntPtr.Zero);
     }
 
     static bool StaticAddress(AddressMap map, string name, int size, out ulong address)

@@ -16,7 +16,6 @@ static class Player
     public static int Weapon = 255;
     public static readonly Dictionary<ulong, PartyMember> Party = [];
     public static int PartySize;
-    public static Dictionary<string, string> NpcNames = [];
 
     public static string RemoteProbe = "";
 
@@ -55,7 +54,7 @@ static class Player
         ulong pause = Mem.Read("Game::PauseManager", AddressMap.Off("Game::PauseState"));
         int pauseState = pause != 0 ? Mem.I32(pause) ?? 0 : 0;
         bool isLoading = (pauseState & 6) > 0;
-        bool isInSafeAreaForced = stageId == 14 || stageId == 12;
+        bool isInSafeAreaForced = stageId is 14 or 12;
 
         InHuntingZone = !isSafeZone && stageId >= 0 && !isInSafeAreaForced && !isLoading && Name != "";
 
@@ -215,7 +214,7 @@ static class Player
     }
 
     static string NpcName(int id) =>
-        NpcNames.TryGetValue(id.ToString(CultureInfo.InvariantCulture), out var name) ? name : "Unknown " + id;
+        Config.NpcNames.TryGetValue(id.ToString(CultureInfo.InvariantCulture), out var name) ? name : "Unknown " + id;
 
     static void AddNpcPartyMembers(int playerCount, List<PartyMember> members)
     {

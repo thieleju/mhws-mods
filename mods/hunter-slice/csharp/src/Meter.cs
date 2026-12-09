@@ -29,12 +29,8 @@ static class Meter
         PlotVersion++;
     }
 
-    static string ColorSlot(PartyMember member)
-    {
-        if (member.IsMyself) return "self";
-        if (member.IsNpc) return "npc";
-        return member.Index.ToString(CultureInfo.InvariantCulture);
-    }
+    static int ColorIndex(PartyMember member) =>
+        member.IsMyself ? 0 : member.IsNpc ? 5 : Math.Clamp(member.Index, 0, 3) + 1;
 
     public static void HandleMemberJoin(PartyMember member)
     {
@@ -49,7 +45,7 @@ static class Meter
             HunterRank = member.HunterRank,
             IsUser = member.IsMyself,
             IsNpc = member.IsNpc,
-            ColorSlot = ColorSlot(member),
+            ColorIndex = ColorIndex(member),
             JoinedAt = GameState.TimeElapsed,
             FirstHitAt = member.Damage > 0 ? GameState.TimeElapsed : -1,
         };
@@ -94,7 +90,7 @@ static class Meter
 
     static void AddDamageHistory(MeterPlayer player, int damage)
     {
-        int size = Math.Max(1, (int)Math.Floor(Config.PlotSamplingSeconds));
+        int size = Math.Max(1, Config.PlotSamplingSeconds);
         while (player.DamageHistory.Count >= size) player.DamageHistory.RemoveAt(0);
         player.DamageHistory.Add(damage);
     }
@@ -103,7 +99,7 @@ static class Meter
     {
         "TotalDamage" => player.Damage,
         "MovingAverageDamagePerSecond" =>
-            (player.Damage - (player.DamageHistory.Count > 0 ? player.DamageHistory[0] : 0)) / Config.PlotSamplingSeconds,
+            (player.Damage - (player.DamageHistory.Count > 0 ? player.DamageHistory[0] : 0)) / (double)Config.PlotSamplingSeconds,
         _ => player.Dps,
     };
 
@@ -127,6 +123,19 @@ static class Meter
             Thin(player.PlotX);
             Thin(player.PlotY);
         }
+    }
+
+    // damage over time for the hunt history, every two seconds
+    static void AddTimelinePoint(MeterPlayer player, bool force)
+    {
+        var timeline = player.Timeline;
+        double time = s_view.TimeElapsed;
+        if (!force && timeline.Count > 0 && time - timeline[^1].Time < 2) return;
+        timeline.Add((time, player.Damage));
+        if (timeline.Count <= 5000) return;
+        int count = 0;
+        for (int i = 0; i < timeline.Count; i += 2) timeline[count++] = timeline[i];
+        timeline.RemoveRange(count, timeline.Count - count);
     }
 
     static void Thin(List<double> values)
@@ -159,6 +168,7 @@ static class Meter
             player.Weapon = player.Member.Weapon;
             player.HunterRank = player.Member.HunterRank;
             AddPlotPoint(player);
+            if (GameState.Quest != null) AddTimelinePoint(player, false);
             foreach (double y in player.PlotY)
             {
                 if (y > maxAxisY) maxAxisY = y;
@@ -190,10 +200,12 @@ static class Meter
         s_view.Deaths = quest.Deaths;
     }
 
-    public static void HandleQuestEnd(Quest _, double timeElapsed)
+    public static void HandleQuestEnd(Quest quest, double timeElapsed)
     {
         s_view.TimeElapsed = timeElapsed;
         Recalculate();
+        foreach (var player in s_view.Players) AddTimelinePoint(player, true);
+        History.Record(quest, s_view);
         s_snapshot = s_view;
         s_members.Clear();
         s_view = NewView();
@@ -236,7 +248,7 @@ sealed class MeterPlayer
     public int HunterRank;
     public bool IsUser;
     public bool IsNpc;
-    public string ColorSlot;
+    public int ColorIndex;
     public double JoinedAt;
     public double FirstHitAt;
     public double Dps;
@@ -245,6 +257,7 @@ sealed class MeterPlayer
     public readonly List<double> PlotX = [];
     public readonly List<double> PlotY = [];
     public readonly List<int> DamageHistory = [];
+    public readonly List<(double Time, int Damage)> Timeline = [];
 }
 
 sealed class MeterView

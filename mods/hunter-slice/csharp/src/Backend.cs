@@ -3,8 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Text;
-using REFrameworkNET;
+using System.Linq;
 
 namespace HunterSlice;
 
@@ -15,7 +14,13 @@ sealed class Backend
         "Game::PlayerManager", "Game::QuestManager", "Game::NetworkManager",
         "Game::SaveManager", "Game::EnemyManager", "Game::NpcManager",
     ];
-    static readonly string[] PartOrder = ["player", "hud", "monsters", "quest", "party", "meter", "write"];
+    const int MaxPlotPointsOut = 400;
+    static readonly string[] PartOrder = ["player", "hud", "monsters", "quest", "party", "meter", "publish"];
+
+    static volatile bool s_mapReloadRequested;
+    public static volatile bool DebugRequested;
+
+    public static void RequestMapReload() => s_mapReloadRequested = true;
 
     public string Status = "starting";
     public string Message = "Starting...";
@@ -24,19 +29,24 @@ sealed class Backend
     public string GameVersion;
     public List<AddressMap> Maps = [];
 
-    readonly string _dataDir;
-    readonly string _liveDir;
+    readonly string _mapsDir = Path.Combine(Plugin.DataDir, "maps");
     readonly List<string> _mapReport = [];
     readonly Dictionary<string, double> _parts = [];
     readonly Stopwatch _clock = Stopwatch.StartNew();
-    double _scanMs;
+    double _scanMs = -1;
     long _readsPerScan;
     string _lastError;
-    long _mapReloadSeen = -1;
+    bool _mapsLoaded;
     string _mapOverrideSeen;
     double _nextMapAttempt;
-    double _nextDebugWrite;
+    double _nextDebug;
+    DebugInfo _debug;
+    bool _measuring;
+    int _plotVersion = -1;
+    readonly Dictionary<ulong, float[]> _plots = [];
     bool _wasEnabled = true;
+    long _published;
+    string _loggedStatus;
 
     public Backend()
     {
@@ -46,9 +56,6 @@ sealed class Backend
         var info = module.FileVersionInfo;
         GameVersion = string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}.{3}",
             info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
-        _dataDir = Path.Combine(Path.GetDirectoryName(module.FileName), "reframework", "data", "hunter_slice");
-        _liveDir = Path.Combine(_dataDir, "live");
-        Directory.CreateDirectory(_liveDir);
 
         Player.OnStageUpdate = () =>
         {
@@ -84,10 +91,9 @@ sealed class Backend
             if (value == 0) return false;
             report.Add(string.Format("{0} -> 0x{1:X}", name, value));
         }
-        var playerManager = API.GetManagedSingleton("app.PlayerManager");
-        API.LocalFrameGC();
-        if (playerManager == null) return false; // game still starting
-        if (playerManager.GetAddress() != Mem.StaticOf(map, "Game::PlayerManager")) return false;
+        ulong playerManager = Host.ManagedSingleton("app.PlayerManager");
+        if (playerManager == 0) return false;
+        if (playerManager != Mem.StaticOf(map, "Game::PlayerManager")) return false;
         _mapReport.Clear();
         _mapReport.AddRange(report);
         return true;
@@ -145,13 +151,20 @@ sealed class Backend
         Message = message;
     }
 
+    // timings are only taken while the debug info is open
     void Timed(string name, Action action)
     {
+        if (!_measuring)
+        {
+            action();
+            return;
+        }
         long start = Stopwatch.GetTimestamp();
         action();
-        double ms = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
-        _parts[name] = _parts.TryGetValue(name, out double old) ? old * 0.9 + ms * 0.1 : ms;
+        _parts[name] = Average(_parts.GetValueOrDefault(name, -1), Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
+
+    static double Average(double old, double sample) => old < 0 ? sample : old * 0.9 + sample * 0.1;
 
     void Scan()
     {
@@ -172,12 +185,14 @@ sealed class Backend
 
     public double Tick()
     {
-        if (Config.Refresh(Path.Combine(_dataDir, "config.json"))) Bridge.ForcePlotWrite();
+        Config.SaveIfChanged(Plugin.ConfigPath);
+        Log.DebugEnabled = Config.DebugLogs;
 
-        if (Maps.Count == 0 || Config.MapReload != _mapReloadSeen)
+        if (!_mapsLoaded || s_mapReloadRequested)
         {
-            if (_mapReloadSeen != -1 || Maps.Count == 0) Maps = AddressMap.LoadAll(Path.Combine(_dataDir, "maps"));
-            _mapReloadSeen = Config.MapReload;
+            _mapsLoaded = true;
+            s_mapReloadRequested = false;
+            Maps = AddressMap.LoadAll(_mapsDir);
             _nextMapAttempt = 0;
             if (AddressMap.Active != null) AddressMap.Active = FindMap(AddressMap.Active.File);
         }
@@ -196,7 +211,7 @@ sealed class Backend
                 ResetGame();
             }
             Status = "disabled";
-            WriteOutputs();
+            Timed("publish", Publish);
             return 0.5;
         }
         _wasEnabled = true;
@@ -214,6 +229,14 @@ sealed class Backend
             }
         }
 
+        if (DebugRequested != _measuring)
+        {
+            _measuring = DebugRequested;
+            _parts.Clear();
+            _scanMs = -1;
+            _debug = null;
+            _nextDebug = 0;
+        }
         if (AddressMap.Active != null)
         {
             long start = Stopwatch.GetTimestamp();
@@ -226,77 +249,194 @@ sealed class Backend
                 _lastError = e.GetType().Name + ": " + e.Message;
                 Log.Once("scan:" + _lastError, "scan error: " + _lastError + "\n" + e.StackTrace);
             }
-            double ms = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
-            _scanMs = _scanMs * 0.9 + ms * 0.1;
+            if (_measuring) _scanMs = Average(_scanMs, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         }
 
-        WriteOutputs();
+        Timed("publish", Publish);
         return Config.ScanInterval;
     }
 
-    void WriteOutputs()
+    void Publish()
     {
-        Timed("write", () =>
+        var view = Meter.Current;
+        if (Meter.PlotVersion != _plotVersion)
         {
-            Bridge.WriteState(Path.Combine(_liveDir, "state.json"), this);
-            Bridge.WritePlots(Path.Combine(_liveDir, "plot.json"));
-            if (Now >= _nextDebugWrite)
+            _plotVersion = Meter.PlotVersion;
+            _plots.Clear();
+            foreach (var p in view.Players) _plots[p.Id] = ThinPlot(p);
+        }
+        if (_measuring && Now >= _nextDebug)
+        {
+            _nextDebug = Now + 1;
+            _debug = BuildDebug();
+        }
+        var players = new FramePlayer[view.Players.Count];
+        for (int i = 0; i < players.Length; i++)
+        {
+            var p = view.Players[i];
+            var m = p.Member;
+            players[i] = new FramePlayer
             {
-                _nextDebugWrite = Now + 1;
-                Bridge.WriteDebug(Path.Combine(_liveDir, "debug.json"), this);
-            }
-        });
+                Name = p.Name ?? "",
+                Damage = p.Damage,
+                Dps = p.Dps,
+                Percentage = p.Percentage,
+                IsIncreasing = p.IsIncreasing,
+                Weapon = p.Weapon,
+                HunterRank = p.HunterRank,
+                IsUser = p.IsUser,
+                IsNpc = p.IsNpc,
+                ColorIndex = p.ColorIndex,
+                Affinity = m?.Affinity is float affinity && float.IsFinite(affinity) ? affinity : null,
+                RawAttack = m?.RawAttack is float raw && float.IsFinite(raw) ? raw : null,
+                ElementalAttack = m?.ElementalAttack is double element && double.IsFinite(element) ? element : null,
+                Plot = _plots.TryGetValue(p.Id, out var plot) ? plot : [],
+            };
+        }
+        if (Status != _loggedStatus)
+        {
+            _loggedStatus = Status;
+            Log.Info("status " + Status + (string.IsNullOrEmpty(Message) ? "" : ": " + Message));
+        }
+        Frame.Current = new Frame
+        {
+            Sequence = ++_published,
+            Status = Status,
+            Message = Message ?? "",
+            Warning = Warning ?? "",
+            UnsupportedVersion = UnsupportedVersion ?? "",
+            Maps = [.. Maps.Select(map => (map.File, map.VersionText))],
+            InHuntingZone = Player.InHuntingZone,
+            HudOpen = GameState.IsHudOpen,
+            InQuest = GameState.Quest != null,
+            TimeElapsed = Math.Floor(view.TimeElapsed),
+            Deaths = view.Deaths,
+            MaxDeaths = view.MaxDeaths,
+            MaxPlotValue = view.MaxPlotValue,
+            Players = players,
+            Debug = _debug,
+        };
     }
 
-    public IEnumerable<(string, int)> DebugLines()
+    static float[] ThinPlot(MeterPlayer p)
+    {
+        int count = p.PlotX.Count;
+        if (count == 0) return [];
+        var points = new List<float>(Math.Min(count, MaxPlotPointsOut + 1) * 2);
+        double first = p.PlotX[0], span = p.PlotX[count - 1] - first;
+        double bin = span > 0 ? span / MaxPlotPointsOut : double.PositiveInfinity;
+        double next = double.NegativeInfinity;
+        for (int i = 0; i < count; i++)
+        {
+            double x = p.PlotX[i];
+            if (x < next && i != count - 1) continue;
+            next = x + bin;
+            double y = p.PlotY[i];
+            points.Add((float)x);
+            points.Add(double.IsFinite(y) ? (float)y : 0);
+        }
+        return [.. points];
+    }
+
+    DebugInfo BuildDebug()
     {
         var ci = CultureInfo.InvariantCulture;
-        yield return ("Backend: C# scan thread (REFramework.NET), game v" + GameVersion, 0);
-        yield return ("Map: " + (AddressMap.Active?.File ?? "none"), 0);
-        foreach (string line in _mapReport) yield return ("  " + line, 1);
-        yield return (string.Format(ci, "Local player: 0x{0:X}  name='{1}'  HR {2}", Player.Address, Player.Name, Player.HighRank), 0);
-        yield return (string.Format(ci, "Stage {0}  hunting zone={1}  game menu open={2}", Player.StageId,
-            Player.InHuntingZone, GameState.IsHudOpen), 0);
+        string F(double? value, string format = "F1") => value?.ToString(format, ci) ?? "-";
         var quest = GameState.Quest;
-        yield return (quest != null
-            ? string.Format(ci, "Quest {0}  status={1}  carts {2}/{3}  left {4:F0}s", quest.Id, quest.Status,
-                quest.Deaths, quest.MaxDeaths, quest.TimeLeft)
-            : "Quest: none", 0);
-        yield return (string.Format(ci, "Time elapsed: {0:F2}", GameState.TimeElapsed), 0);
-        yield return ("Quest target keys: " + TargetKeys.DescribeQuest(), 0);
-        yield return ("Monster keys: " + TargetKeys.DescribeMonsters(), 0);
-        yield return ("Party (" + Player.PartySize + "):", 0);
+        var game = new List<(string, string, int)>
+        {
+            ("Game version", GameVersion, 0),
+            ("Address map", AddressMap.Active?.File ?? "none", AddressMap.Active == null ? 2 : 0),
+            ("Player", string.Format(ci, "{0}  HR {1}  at 0x{2:X}", Player.Name, Player.HighRank, Player.Address), 0),
+            ("Stage", string.Format(ci, "{0}  hunting zone: {1}  game menu open: {2}", Player.StageId, Player.InHuntingZone, GameState.IsHudOpen), 0),
+            ("Quest", quest == null ? "none" : string.Format(ci, "{0}  {1}  carts {2}/{3}  {4:F0} s left",
+                quest.Id, quest.Status, quest.Deaths, quest.MaxDeaths, quest.TimeLeft), 0),
+            ("Time elapsed", F(GameState.TimeElapsed, "F2") + " s", 0),
+            ("Quest targets", TargetKeys.DescribeQuest(), 0),
+            ("Monsters", TargetKeys.DescribeMonsters(), 0),
+        };
+        if (Player.RemoteProbe != "") game.Add(("Remote read", Player.RemoteProbe, 1));
+        if (Mem.Failure != null) game.Add(("Failed static", Mem.Failure, 1));
+        if (_lastError != null) game.Add(("Last error", _lastError, 2));
+
+        var party = new List<string[]>();
         foreach (var m in Player.Party.Values)
         {
-            yield return (string.Format(ci, "  {0}  id={1:X} idx={2} qidx={3} HR={4} raw={5:F1} src={6}", m.Name, m.Id,
-                m.Index, m.QuestIndex, m.HunterRank, m.RawDamage, m.DamageSource), 0);
-            if (!m.IsNpc)
-            {
-                yield return (string.Format(ci, "      attack {0}  element {1}  affinity {2}",
-                    m.RawAttack?.ToString("F2", ci) ?? "nil", m.ElementalAttack?.ToString("F2", ci) ?? "nil",
-                    m.Affinity?.ToString("F2", ci) ?? "nil"), 1);
-            }
-            if (m.SyncedStatus != null && m.SyncedStatus != "ok")
-            {
-                yield return ("      synced read: " + m.SyncedStatus, m.SyncedStatus == "zero" ? 1 : 2);
-            }
+            party.Add([
+                m.Name, m.HunterRank.ToString(ci),
+                m.IsNpc ? "" : F(m.RawAttack), m.IsNpc ? "" : F(m.ElementalAttack), m.IsNpc ? "" : F(m.Affinity),
+                F(m.RawDamage), m.DamageSource ?? "", m.SyncedStatus ?? "",
+                string.Format(ci, "{0}/{1}  {2:X}", m.Index, m.QuestIndex, m.Id),
+            ]);
         }
-        if (Player.RemoteProbe != "") yield return ("Last remote synced read: " + Player.RemoteProbe, 1);
+        var meter = new List<string[]>();
         foreach (var p in Meter.Members)
         {
-            yield return (string.Format(ci, "  meter {0}  joined={1:F1} first_hit={2:F1} dps={3:F2}", p.Name,
-                p.JoinedAt, p.FirstHitAt, p.Dps), 1);
+            meter.Add([p.Name, F(p.JoinedAt), F(p.FirstHitAt), F(p.Dps, "F2")]);
         }
-        if (_lastError != null) yield return ("Last error: " + _lastError, 2);
-        if (Mem.Failure != null) yield return ("Last failed static: " + Mem.Failure, 1);
-        yield return (string.Format(ci, "Scan time: {0:F3} ms on the scan thread (every {1:F2} s), {2} reads per scan",
-            _scanMs, Config.ScanInterval, _readsPerScan), 0);
-        var parts = new StringBuilder("  parts (ms):");
-        foreach (string name in PartOrder)
+        var parts = new (string, double)[PartOrder.Length];
+        for (int i = 0; i < parts.Length; i++) parts[i] = (PartOrder[i], _parts.GetValueOrDefault(PartOrder[i], -1));
+
+        return new DebugInfo
         {
-            _parts.TryGetValue(name, out double value);
-            parts.Append(string.Format(ci, "  {0} {1:F3}", name, value));
-        }
-        yield return (parts.ToString(), 1);
+            Game = [.. game],
+            MapReport = [.. _mapReport],
+            Party = [.. party],
+            Meter = [.. meter],
+            ScanMs = _scanMs,
+            Reads = _readsPerScan,
+            Parts = parts,
+        };
     }
+}
+
+sealed class DebugInfo
+{
+    public (string Key, string Value, int Level)[] Game = [];
+    public string[] MapReport = [];
+    public string[][] Party = [];
+    public string[][] Meter = [];
+    public double ScanMs = -1;
+    public long Reads;
+    public (string Name, double Ms)[] Parts = [];
+}
+
+// Immutable snapshot published by the scan thread for the render thread
+sealed class Frame
+{
+    public static volatile Frame Current = new();
+
+    public long Sequence;
+    public string Status = "starting";
+    public string Message = "Starting...";
+    public string Warning = "";
+    public string UnsupportedVersion = "";
+    public (string File, string Version)[] Maps = [];
+    public bool InHuntingZone;
+    public bool HudOpen;
+    public bool InQuest;
+    public double TimeElapsed;
+    public int Deaths;
+    public int MaxDeaths;
+    public double MaxPlotValue = 5;
+    public FramePlayer[] Players = [];
+    public DebugInfo Debug;
+}
+
+sealed class FramePlayer
+{
+    public string Name;
+    public int Damage;
+    public double Dps;
+    public double Percentage;
+    public bool IsIncreasing;
+    public int Weapon;
+    public int HunterRank;
+    public bool IsUser;
+    public bool IsNpc;
+    public int ColorIndex;
+    public float? Affinity;
+    public float? RawAttack;
+    public double? ElementalAttack;
+    public float[] Plot;
 }

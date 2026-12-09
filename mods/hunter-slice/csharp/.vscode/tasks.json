@@ -2,18 +2,11 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "hunter_slice: build + deploy",
+      "label": "hunter_slice: build + deploy to game",
       "type": "shell",
-      "command": "\"${DOTNET_ROOT:-$HOME/.dotnet}/dotnet\"",
-      "args": ["build", "-nologo", "${workspaceFolder}/HunterSlice.csproj"],
+      "command": "pnpm deploy-game",
+      "options": { "cwd": "${workspaceFolder}/.." },
       "group": { "kind": "build", "isDefault": true },
-      "problemMatcher": "$msCompile"
-    },
-    {
-      "label": "hunter_slice: watch (hot reload)",
-      "type": "shell",
-      "command": "${workspaceFolder}/watch.sh",
-      "isBackground": true,
       "problemMatcher": "$msCompile"
     }
   ]
