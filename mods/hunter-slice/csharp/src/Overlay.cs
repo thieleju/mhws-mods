@@ -445,6 +445,8 @@ static class Overlay
         s_opacity = savedOpacity;
     }
 
+    const float StatusSize = 11.5f, StatusMaxWidth = 28; // raw / element / affinity text
+
     readonly record struct StatusColumns(float StackW, float K0, float K1, float Width);
 
     static bool HasStatus(FramePlayer row) =>
@@ -473,20 +475,20 @@ static class Overlay
             float rowH = 0;
             foreach (var line in lines)
             {
-                var size = Measure(s_regular, 10 * s, line.Text);
+                var size = Measure(s_regular, StatusSize * s, line.Text);
                 stackW = MathF.Max(stackW, size.X);
                 rowH += size.Y;
             }
             stackH = MathF.Max(stackH, rowH);
             if (AffinityText(row) is string affinity)
             {
-                var size = Measure(s_regular, 10 * s, affinity);
+                var size = Measure(s_regular, StatusSize * s, affinity);
                 affinityW = MathF.Max(affinityW, size.X);
                 affinityH = MathF.Max(affinityH, size.Y);
             }
         }
-        float k0 = stackW > 0 ? MathF.Min(1, MathF.Min(24 * s / stackW, availH / stackH)) : 1;
-        float k1 = affinityW > 0 ? MathF.Min(1, MathF.Min(24 * s / affinityW, availH / affinityH)) : 1;
+        float k0 = stackW > 0 ? MathF.Min(1, MathF.Min(StatusMaxWidth * s / stackW, availH / stackH)) : 1;
+        float k1 = affinityW > 0 ? MathF.Min(1, MathF.Min(StatusMaxWidth * s / affinityW, availH / affinityH)) : 1;
         float col0W = stackW > 0 ? stackW * k0 + 5 * s : 0;
         float content = col0W + affinityW * k1;
         return new StatusColumns(stackW, k0, k1, content > 0 ? content + 6 * s : 0);
@@ -503,19 +505,21 @@ static class Overlay
         if (lines.Count > 0)
         {
             float stackH = 0;
-            foreach (var line in lines) stackH += Measure(s_regular, 10 * s, line.Text).Y * columns.K0;
+            foreach (var line in lines) stackH += Measure(s_regular, StatusSize * s, line.Text).Y * columns.K0;
             float ly = contentTop + (availH - stackH) / 2;
             foreach (var line in lines)
             {
-                Text(dl, s_regular, 10 * s * columns.K0, contentX, ly, Col(line.Rgb), line.Text);
-                ly += Measure(s_regular, 10 * s, line.Text).Y * columns.K0;
+                var size = Measure(s_regular, StatusSize * s, line.Text) * columns.K0;
+                float lx = contentX + (columns.StackW * columns.K0 - size.X) / 2; // centered in the column
+                Text(dl, s_regular, StatusSize * s * columns.K0, lx, ly, Col(line.Rgb), line.Text);
+                ly += size.Y;
             }
         }
         if (AffinityText(row) is string affinity)
         {
             float col0W = columns.StackW > 0 ? columns.StackW * columns.K0 + 5 * s : 0;
-            float h = Measure(s_regular, 10 * s, affinity).Y * columns.K1;
-            Text(dl, s_regular, 10 * s * columns.K1, contentX + col0W, contentTop + (availH - h) / 2, Col(LightViolet300), affinity);
+            float h = Measure(s_regular, StatusSize * s, affinity).Y * columns.K1;
+            Text(dl, s_regular, StatusSize * s * columns.K1, contentX + col0W, contentTop + (availH - h) / 2, Col(LightViolet300), affinity);
         }
     }
 

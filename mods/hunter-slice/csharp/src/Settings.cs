@@ -34,12 +34,12 @@ static class Settings
             ImGui.SameLine();
             changed |= DrawPosition();
             DrawStatus(frame);
-            DrawHistoryButton();
             ImGui.Spacing();
             changed |= DrawVisibility();
             ImGui.Spacing();
             changed |= DrawContent();
             ImGui.Spacing();
+            DrawHistoryButton();
             changed |= DrawAppearance();
             changed |= DrawDeveloperOptions(frame);
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
@@ -10,13 +11,15 @@ namespace HunterSlice;
 static class HistoryWindow
 {
     const uint Hint = 0xFFB4B4B4, Green = 0xFF65CA1A, Red = 0xFF6211F4, Yellow = 0xFF22A5F6, Gray = 0xFF959492;
-    const float ListWidth = 300, RowHeight = 26, DpsWindowSeconds = 30;
+    const float ListWidth = 300, RowHeight = 26;
+    static readonly int[] DpsWindows = [10, 30, 60];
     static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
     static readonly Stopwatch s_clock = Stopwatch.StartNew();
 
     public static bool Open;
     static HuntRecord s_selected;
-    static bool s_showDps;
+    static bool s_showDps = true;
+    static int s_dpsWindow = 30;
     static double s_deleteArmedUntil;
     static HuntRecord[] s_summaryOf;
     static int s_cleared;
@@ -88,12 +91,12 @@ static class HistoryWindow
                 float w = ImGui.GetItemRectSize().X;
                 dl.AddRectFilled(pos + new Vector2(0, 4), pos + new Vector2(3, h - 4), StatusColor(r.Status), 1.5f);
 
-                dl.AddText(pos + new Vector2(10, 5), ImGui.GetColorU32(ImGuiCol.Text), QuestTitle(r));
-                string date = r.EndedAt.ToLocalTime().ToString("ddd yyyy-MM-dd HH:mm", Invariant);
-                dl.AddText(pos + new Vector2(w - ImGui.CalcTextSize(date).X - 6, 5), Hint, date);
+                dl.AddText(pos + new Vector2(10, 5), ImGui.GetColorU32(ImGuiCol.Text), Fit(QuestTitle(r), w - 16));
 
                 string status = StatusLabel(r.Status);
                 float y = pos.Y + 7 + line;
+                string date = r.EndedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", Invariant);
+                dl.AddText(new Vector2(pos.X + w - ImGui.CalcTextSize(date).X - 6, y), Hint, date);
                 dl.AddText(new Vector2(pos.X + 10, y), StatusColor(r.Status), status);
                 string details = string.Format(Invariant, "  ·  {0}  ·  {1}", Duration(r.Duration), Hunters(r));
                 dl.AddText(new Vector2(pos.X + 10 + ImGui.CalcTextSize(status).X, y), Hint, details);
@@ -117,8 +120,6 @@ static class HistoryWindow
         }
 
         Title(QuestTitle(r), 24);
-        ImGui.SameLine();
-        Badge(StatusLabel(r.Status), StatusColor(r.Status));
         Colored(r.EndedAt.ToLocalTime().ToString("dddd, yyyy-MM-dd  HH:mm", Invariant), Hint);
         ImGui.Spacing();
 
@@ -207,6 +208,12 @@ static class HistoryWindow
                 ImGui.SameLine();
                 Cell(p.IsUser ? "(you)" : "(support)", Hint);
             }
+            if (Presence(p) is string presence)
+            {
+                ImGui.SameLine();
+                Cell(presence, Hint);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("time in the quest");
+            }
 
             ImGui.TableNextColumn();
             Cell(p.IsNpc ? "-" : p.HunterRank.ToString(Invariant), p.IsNpc ? Hint : 0);
@@ -236,10 +243,24 @@ static class HistoryWindow
     static void DrawChart(HuntPlayer[] players, float[][] timelines, double duration, float height)
     {
         Title("Damage over time", 15);
-        ImGui.SameLine(ImGui.GetContentRegionAvail().X - 230 + ImGui.GetCursorPosX());
-        if (ImGui.RadioButton("Total damage", !s_showDps)) s_showDps = false;
+        var style = ImGui.GetStyle();
+        float comboWidth = ImGui.CalcTextSize("60 s").X + ImGui.GetFrameHeight() + style.FramePadding.X * 2;
+        float controls = RadioWidth("DPS") + RadioWidth("Total damage") + comboWidth + style.ItemSpacing.X * 2;
+        ImGui.SameLine(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - controls);
+        if (ImGui.RadioButton("DPS", s_showDps)) s_showDps = true;
         ImGui.SameLine();
-        if (ImGui.RadioButton("DPS (30 s)", s_showDps)) s_showDps = true;
+        ImGui.BeginDisabled(!s_showDps);
+        ImGui.SetNextItemWidth(comboWidth);
+        if (ImGui.BeginCombo("##dps_window", s_dpsWindow.ToString(Invariant) + " s"))
+        {
+            foreach (int seconds in DpsWindows)
+                if (ImGui.Selectable(seconds.ToString(Invariant) + " s", seconds == s_dpsWindow)) s_dpsWindow = seconds;
+            ImGui.EndCombo();
+        }
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("DPS averaged over this time span");
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        if (ImGui.RadioButton("Total damage", !s_showDps)) s_showDps = false;
 
         height -= ImGui.GetFrameHeightWithSpacing();
         if (height < 80) return;
@@ -256,7 +277,7 @@ static class HistoryWindow
             return;
         }
 
-        var series = new (float[] X, float[] Y, uint Color)[players.Length];
+        var series = new (float[] X, float[] Y, int[] Segment, uint Color)[players.Length];
         double maxY = 1;
         for (int i = 0; i < players.Length; i++)
         {
@@ -302,10 +323,36 @@ static class HistoryWindow
             var s = series[i];
             for (int k = 1; k < s.X.Length; k++)
             {
+                if (s.Segment[k] != s.Segment[k - 1]) continue; // not in the quest in between
                 dl.AddLine(new Vector2(X(s.X[k - 1]), Y(s.Y[k - 1])), new Vector2(X(s.X[k]), Y(s.Y[k])), s.Color, 2);
             }
         }
         dl.PopClipRect();
+
+        // joins and leaves: a line in the hunter's color with a filled (joined) or hollow (left) dot on top
+        var events = new List<(double Time, int Player, bool Join)>();
+        for (int i = 0; i < players.Length; i++)
+        {
+            var stints = players[i].Stints;
+            if (stints == null) continue;
+            for (int k = 0; k + 1 < stints.Length; k += 2)
+            {
+                if (stints[k] > History.JoinGraceSeconds) events.Add((stints[k], i, true));
+                if (stints[k + 1] >= 0) events.Add((stints[k + 1], i, false));
+            }
+        }
+        foreach (var e in events)
+        {
+            float x = X(e.Time);
+            uint color = series[e.Player].Color;
+            dl.AddLine(new Vector2(x, min.Y + 4), new Vector2(x, max.Y), (color & 0x00FFFFFF) | 0x90000000, 1.5f);
+            if (e.Join) dl.AddCircleFilled(new Vector2(x, min.Y + 4), 4, color);
+            else
+            {
+                dl.AddCircleFilled(new Vector2(x, min.Y + 4), 4, ImGui.GetColorU32(ImGuiCol.FrameBg));
+                dl.AddCircle(new Vector2(x, min.Y + 4), 4, color, 0, 1.5f);
+            }
+        }
 
         var mouse = ImGui.GetMousePos();
         if (!hovered || mouse.X < min.X || mouse.X > max.X) return;
@@ -313,8 +360,15 @@ static class HistoryWindow
         dl.AddLine(new Vector2(mouse.X, min.Y), new Vector2(mouse.X, max.Y), Hint);
         ImGui.BeginTooltip();
         ImGui.TextUnformatted(Duration(time));
+        double tolerance = 6 / plotW * maxX;
+        foreach (var e in events)
+        {
+            if (Math.Abs(e.Time - time) <= tolerance)
+                Colored(players[e.Player].Name + (e.Join ? " joined at " : " left at ") + Duration(e.Time), series[e.Player].Color);
+        }
         for (int i = 0; i < players.Length; i++)
         {
+            if (!Present(players[i], time)) continue;
             int k = Nearest(series[i].X, time);
             if (k < 0) continue;
             dl.AddCircleFilled(new Vector2(X(series[i].X[k]), Y(series[i].Y[k])), 4, series[i].Color);
@@ -323,15 +377,17 @@ static class HistoryWindow
         ImGui.EndTooltip();
     }
 
-    static (float[] X, float[] Y, uint Color) Series(HuntPlayer p, float[] timeline)
+    static (float[] X, float[] Y, int[] Segment, uint Color) Series(HuntPlayer p, float[] timeline)
     {
         int count = timeline.Length / 2;
         var xs = new float[count];
         var ys = new float[count];
+        var segment = new int[count];
         for (int i = 0; i < count; i++)
         {
             xs[i] = timeline[i * 2];
             ys[i] = timeline[i * 2 + 1];
+            segment[i] = i > 0 && LeftBetween(p, xs[i - 1], xs[i]) ? segment[i - 1] + 1 : i > 0 ? segment[i - 1] : 0;
         }
         if (s_showDps)
         {
@@ -339,13 +395,56 @@ static class HistoryWindow
             int j = 0;
             for (int i = 0; i < count; i++)
             {
-                while (xs[i] - xs[j] > DpsWindowSeconds) j++;
+                // keep at least the previous point, samples can be further apart than short windows
+                while (j < i && segment[j] != segment[i]) j++;
+                while (j < i - 1 && xs[i] - xs[j] > s_dpsWindow) j++;
                 float span = xs[i] - xs[j];
                 dps[i] = span > 0 ? (ys[i] - ys[j]) / span : 0;
             }
             ys = dps;
         }
-        return (xs, ys, PlayerColor(p));
+        return (xs, ys, segment, PlayerColor(p));
+    }
+
+    // the hunter left the quest between these two samples
+    static bool LeftBetween(HuntPlayer p, float a, float b)
+    {
+        var stints = p.Stints;
+        if (stints == null) return false;
+        for (int k = 1; k < stints.Length; k += 2)
+        {
+            if (stints[k] >= a && stints[k] < b) return true;
+        }
+        return false;
+    }
+
+    static bool Present(HuntPlayer p, double time)
+    {
+        var stints = p.Stints;
+        if (stints == null) return true;
+        for (int k = 0; k + 1 < stints.Length; k += 2)
+        {
+            double join = stints[k] <= History.JoinGraceSeconds ? 0 : stints[k];
+            if (time >= join - 1 && (stints[k + 1] < 0 || time <= stints[k + 1] + 1)) return true;
+        }
+        return false;
+    }
+
+    // "joined 2:31", "left 5:10", "2:31 - 5:10", several stints separated by commas
+    static string Presence(HuntPlayer p)
+    {
+        var stints = p.Stints;
+        if (stints == null) return null;
+        var parts = new List<string>();
+        for (int k = 0; k + 1 < stints.Length; k += 2)
+        {
+            bool fromStart = stints[k] <= History.JoinGraceSeconds, toEnd = stints[k + 1] < 0;
+            parts.Add(fromStart && toEnd ? "whole quest"
+                : fromStart ? "left " + Duration(stints[k + 1])
+                : toEnd ? "joined " + Duration(stints[k])
+                : Duration(stints[k]) + " - " + Duration(stints[k + 1]));
+        }
+        return string.Join(", ", parts);
     }
 
     static int Nearest(float[] xs, double time)
@@ -399,19 +498,16 @@ static class HistoryWindow
         ImGui.PopFont();
     }
 
-    static void Badge(string text, uint color)
+    static string Fit(string text, float width)
     {
-        var size = ImGui.CalcTextSize(text);
-        var pos = ImGui.GetCursorScreenPos();
-        float offset = MathF.Max(0, (ImGui.GetItemRectSize().Y - size.Y - 6) / 2);
-        var min = pos + new Vector2(6, offset);
-        var max = min + size + new Vector2(16, 6);
-        var dl = ImGui.GetWindowDrawList();
-        dl.AddRectFilled(min, max, (color & 0x00FFFFFF) | 0x40000000, 99);
-        dl.AddRect(min, max, color, 99);
-        dl.AddText(min + new Vector2(8, 3), color, text);
-        ImGui.Dummy(new Vector2(max.X - pos.X, max.Y - pos.Y));
+        if (ImGui.CalcTextSize(text).X <= width) return text;
+        int length = text.Length;
+        while (length > 1 && ImGui.CalcTextSize(text[..length] + "...").X > width) length--;
+        return text[..length].TrimEnd() + "...";
     }
+
+    static float RadioWidth(string label) =>
+        ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize(label).X;
 
     static void Cell(string text, uint color = 0)
     {
@@ -430,7 +526,7 @@ static class HistoryWindow
     static uint PlayerColor(HuntPlayer p) =>
         Overlay.ToImGui(Config.Colors[Math.Clamp(p.ColorIndex, 0, Config.Colors.Length - 1)] | 0xFF000000);
 
-    static string QuestTitle(HuntRecord r) => "Quest " + r.QuestId.ToString(Invariant);
+    static string QuestTitle(HuntRecord r) => r.QuestName ?? QuestNames.Title(r.QuestId);
 
     static string Hunters(HuntRecord r) => r.Players.Length == 1 ? "solo" : r.Players.Length.ToString(Invariant) + " hunters";
 

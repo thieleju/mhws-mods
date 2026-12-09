@@ -7,8 +7,11 @@ namespace HunterSlice;
 static class Meter
 {
     const int MaxPlotPoints = 20000;
+    const double RejoinMergeSeconds = 10; // shorter absences (loading screens, party glitches) are not a leave
 
     static readonly Dictionary<ulong, MeterPlayer> s_members = [];
+    static readonly List<MeterPlayer> s_departed = []; // left the running quest, kept for the hunt history
+    static bool s_addingParty;
     static MeterView s_view = NewView();
     static MeterView s_snapshot;
     static int s_windowSecondsCount;
@@ -23,6 +26,7 @@ static class Meter
     public static void Reset()
     {
         s_members.Clear();
+        s_departed.Clear();
         s_view = NewView();
         s_snapshot = null;
         s_windowSecondsCount = 0;
@@ -35,20 +39,40 @@ static class Meter
     public static void HandleMemberJoin(PartyMember member)
     {
         if (s_members.ContainsKey(member.Id)) return;
-        var player = new MeterPlayer
+        double now = GameState.TimeElapsed;
+        bool midQuest = GameState.Quest != null && !s_addingParty;
+        var player = midQuest ? TakeDeparted(member) : null;
+        if (player != null)
         {
-            Id = member.Id,
-            Member = member,
-            Name = member.Name,
-            Damage = member.Damage,
-            Weapon = member.Weapon,
-            HunterRank = member.HunterRank,
-            IsUser = member.IsMyself,
-            IsNpc = member.IsNpc,
-            ColorIndex = ColorIndex(member),
-            JoinedAt = GameState.TimeElapsed,
-            FirstHitAt = member.Damage > 0 ? GameState.TimeElapsed : -1,
-        };
+            // the same hunter came back: continue their damage and time line
+            player.Id = member.Id;
+            player.Member = member;
+            player.DamageOffset = player.Damage - member.Damage;
+            var last = player.Stints[^1];
+            if (now - last.Leave <= RejoinMergeSeconds) player.Stints[^1] = (last.Join, -1);
+            else player.Stints.Add((now, -1));
+        }
+        else
+        {
+            // a mid-quest joiner may take over a slot whose synced damage still holds the previous hunter's
+            int offset = midQuest ? -member.Damage : 0;
+            player = new MeterPlayer
+            {
+                Id = member.Id,
+                Member = member,
+                Name = member.Name,
+                Damage = member.Damage + offset,
+                DamageOffset = offset,
+                Weapon = member.Weapon,
+                HunterRank = member.HunterRank,
+                IsUser = member.IsMyself,
+                IsNpc = member.IsNpc,
+                ColorIndex = ColorIndex(member),
+                JoinedAt = now,
+                FirstHitAt = member.Damage + offset > 0 ? now : -1,
+            };
+            player.Stints.Add((now, -1));
+        }
         s_members[member.Id] = player;
         s_view.Players.Add(player);
         PlotVersion++;
@@ -60,18 +84,42 @@ static class Meter
         if (!s_members.TryGetValue(member.Id, out var player)) return;
         s_members.Remove(member.Id);
         s_view.Players.Remove(player);
+        if (GameState.Quest != null)
+        {
+            player.Stints[^1] = (player.Stints[^1].Join, GameState.TimeElapsed);
+            AddTimelinePoint(player, true);
+            s_departed.Add(player);
+        }
         PlotVersion++;
         Log.Debug("removed player " + member.Name + " from party");
     }
 
+    static MeterPlayer TakeDeparted(PartyMember member)
+    {
+        int i = s_departed.FindIndex(p => p.Name == member.Name && p.IsNpc == member.IsNpc);
+        if (i < 0) return null;
+        var player = s_departed[i];
+        s_departed.RemoveAt(i);
+        return player;
+    }
+
     static void AddCurrentParty()
     {
-        foreach (var member in Player.Party.Values) HandleMemberJoin(member);
+        s_addingParty = true;
+        try
+        {
+            foreach (var member in Player.Party.Values) HandleMemberJoin(member);
+        }
+        finally
+        {
+            s_addingParty = false;
+        }
     }
 
     static void ResetMembers()
     {
         s_members.Clear();
+        s_departed.Clear();
         s_view.Players.Clear();
         PlotVersion++;
     }
@@ -155,12 +203,12 @@ static class Meter
         s_windowSecondsCount = secondsCount;
 
         double total = 0;
-        foreach (var player in s_members.Values) total += player.Member.Damage;
+        foreach (var player in s_members.Values) total += player.Damage;
 
         double maxAxisY = 5;
         foreach (var player in s_members.Values)
         {
-            player.Percentage = total > 0 ? player.Member.Damage / total * 100 : 0;
+            player.Percentage = total > 0 ? player.Damage / total * 100 : 0;
             if (hasBeenOneSecond) AddDamageHistory(player, player.Damage);
             double newDps = CalculateDps(player);
             player.IsIncreasing = newDps > player.Dps;
@@ -187,8 +235,10 @@ static class Meter
     {
         if (member.Damage <= 0) return;
         if (!s_members.TryGetValue(member.Id, out var player)) return;
+        int damage = Math.Max(0, member.Damage + player.DamageOffset);
+        if (damage <= 0) return;
         if (player.Damage <= 0) player.FirstHitAt = GameState.TimeElapsed;
-        player.Damage = member.Damage;
+        player.Damage = damage;
     }
 
     public static void HandleQuestStart(Quest quest)
@@ -205,9 +255,10 @@ static class Meter
         s_view.TimeElapsed = timeElapsed;
         Recalculate();
         foreach (var player in s_view.Players) AddTimelinePoint(player, true);
-        History.Record(quest, s_view);
+        History.Record(quest, s_view, s_departed);
         s_snapshot = s_view;
         s_members.Clear();
+        s_departed.Clear();
         s_view = NewView();
         PlotVersion++;
     }
@@ -249,6 +300,8 @@ sealed class MeterPlayer
     public bool IsUser;
     public bool IsNpc;
     public int ColorIndex;
+    public int DamageOffset; // added to the game's counter, see HandleMemberJoin
+    public readonly List<(double Join, double Leave)> Stints = []; // time in the quest, Leave -1 until the end
     public double JoinedAt;
     public double FirstHitAt;
     public double Dps;

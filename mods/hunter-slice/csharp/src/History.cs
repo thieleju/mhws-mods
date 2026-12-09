@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -94,17 +95,21 @@ static class History
         }
     }
 
-    public static void Record(Quest quest, MeterView view)
+    public static void Record(Quest quest, MeterView view, List<MeterPlayer> departed)
     {
+        var all = new List<MeterPlayer>(view.Players);
+        all.AddRange(departed);
         long total = 0;
-        foreach (var player in view.Players) total += Math.Max(0, player.Damage);
+        foreach (var player in all) total += Math.Max(0, player.Damage);
         if (total <= 0 || s_dir == null) return;
 
-        var players = new HuntPlayer[view.Players.Count];
+        var players = new HuntPlayer[all.Count];
         var timelines = new float[players.Length][];
+        var usedColors = new HashSet<int>();
         for (int i = 0; i < players.Length; i++)
         {
-            var p = view.Players[i];
+            var p = all[i];
+            var stints = Stints(p, view.TimeElapsed, out double present);
             players[i] = new HuntPlayer
             {
                 Name = p.Name,
@@ -112,9 +117,10 @@ static class History
                 Weapon = p.Weapon,
                 IsUser = p.IsUser,
                 IsNpc = p.IsNpc,
-                ColorIndex = p.ColorIndex,
+                ColorIndex = FreeColor(p, usedColors),
                 Damage = p.Damage,
-                Dps = p.Dps,
+                Dps = stints == null ? p.Dps : p.Damage / Math.Max(1, present),
+                Stints = stints,
                 Attack = p.Member?.RawAttack,
                 Element = p.Member?.ElementalAttack,
                 Affinity = p.Member?.Affinity,
@@ -127,6 +133,7 @@ static class History
             Id = NewId(ended),
             EndedAt = ended,
             QuestId = quest.Id,
+            QuestName = quest.Title,
             Status = quest.Status,
             Duration = view.TimeElapsed,
             Deaths = quest.Deaths,
@@ -135,6 +142,40 @@ static class History
         };
         Save(record, timelines);
         Log.Debug("hunt saved: quest " + quest.Id + " " + quest.Status);
+    }
+
+    // join and leave times, null when the hunter was there for the whole quest
+    static float[] Stints(MeterPlayer p, double end, out double present)
+    {
+        present = 0;
+        var flat = new List<float>();
+        foreach (var (join, leave) in p.Stints)
+        {
+            present += (leave < 0 ? end : leave) - join;
+            flat.Add((float)Math.Round(join, 1));
+            flat.Add(leave < 0 ? -1 : (float)Math.Round(leave, 1));
+        }
+        bool whole = p.Stints.Count == 0 || (p.Stints.Count == 1 && p.Stints[0].Join <= JoinGraceSeconds && p.Stints[0].Leave < 0);
+        return whole ? null : [.. flat];
+    }
+
+    public const double JoinGraceSeconds = 15; // hunters still loading into the quest count as there from the start
+
+    // a hunter who took over a slot of someone who left gets another color, as long as one is free
+    static int FreeColor(MeterPlayer p, HashSet<int> used)
+    {
+        int color = p.ColorIndex;
+        if (!p.IsUser && !p.IsNpc && used.Contains(color))
+        {
+            for (int c = 1; c <= 4; c++)
+            {
+                if (used.Contains(c)) continue;
+                color = c;
+                break;
+            }
+        }
+        used.Add(color);
+        return color;
     }
 
     static void Save(HuntRecord record, float[][] timelines)
@@ -292,6 +333,7 @@ static class History
         w.WriteString("id", record.Id);
         w.WriteString("ended_at", record.EndedAt.ToString("o", CultureInfo.InvariantCulture));
         w.WriteNumber("quest_id", record.QuestId);
+        if (record.QuestName != null) w.WriteString("quest_name", record.QuestName);
         w.WriteString("status", record.Status);
         w.WriteNumber("duration", Math.Round(record.Duration, 2));
         w.WriteNumber("deaths", record.Deaths);
@@ -311,6 +353,12 @@ static class History
             if (p.Attack.HasValue) w.WriteNumber("attack", Math.Round(p.Attack.Value, 1));
             if (p.Element.HasValue) w.WriteNumber("element", Math.Round(p.Element.Value, 1));
             if (p.Affinity.HasValue) w.WriteNumber("affinity", Math.Round(p.Affinity.Value, 1));
+            if (p.Stints != null)
+            {
+                w.WriteStartArray("stints");
+                foreach (float t in p.Stints) w.WriteNumberValue(t);
+                w.WriteEndArray();
+            }
             w.WriteEndObject();
         }
         w.WriteEndArray();
@@ -337,6 +385,7 @@ static class History
                 Attack = p.TryGetProperty("attack", out var attack) ? attack.GetDouble() : null,
                 Element = p.TryGetProperty("element", out var element) ? element.GetDouble() : null,
                 Affinity = p.TryGetProperty("affinity", out var affinity) ? affinity.GetDouble() : null,
+                Stints = p.TryGetProperty("stints", out var stints) ? [.. stints.EnumerateArray().Select(t => t.GetSingle())] : null,
             });
         }
         return new HuntRecord
@@ -344,6 +393,7 @@ static class History
             Id = root.TryGetProperty("id", out var id) ? id.GetString() : null,
             EndedAt = DateTimeOffset.Parse(root.GetProperty("ended_at").GetString(), CultureInfo.InvariantCulture),
             QuestId = root.GetProperty("quest_id").GetInt32(),
+            QuestName = root.TryGetProperty("quest_name", out var questName) ? questName.GetString() : null,
             Status = root.GetProperty("status").GetString() ?? "",
             Duration = root.GetProperty("duration").GetDouble(),
             Deaths = root.GetProperty("deaths").GetInt32(),
@@ -358,6 +408,7 @@ sealed class HuntRecord
     public string Id;
     public DateTimeOffset EndedAt;
     public int QuestId;
+    public string QuestName; // as the game titled the running quest, null for older hunts
     public string Status;
     public double Duration;
     public int Deaths;
@@ -388,4 +439,5 @@ sealed class HuntPlayer
     public double? Attack;
     public double? Element;
     public double? Affinity;
+    public float[] Stints; // join, leave (-1: until the end) pairs; null: the whole quest
 }

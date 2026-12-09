@@ -168,6 +168,17 @@ static unsafe class Host
             }
             s_scriptUi = error == null;
             if (error != null) HunterSlice.Log.Info("settings stay in their own menu entry: " + error);
+
+            lua_settop(L, top);
+            fixed (byte* re = "re"u8, onFrame = "on_frame"u8)
+            {
+                if (lua_getglobal(L, re) == LuaTypeTable && lua_getfield(L, -1, onFrame) == LuaTypeFunction)
+                {
+                    lua_pushcclosure(L, &LuaFrame, 0);
+                    if (lua_pcallk(L, 1, 0, 0, 0, 0) != 0) HunterSlice.Log.Info("quest titles unavailable: re.on_frame failed");
+                }
+                else HunterSlice.Log.Info("quest titles unavailable: no re.on_frame");
+            }
         }
         catch (Exception e)
         {
@@ -184,9 +195,31 @@ static unsafe class Host
     static void OnLuaStateDestroyed(nint L) => s_scriptUi = false;
 
     [UnmanagedCallersOnly]
+    static int LuaFrame(nint L)
+    {
+        try
+        {
+            QuestNames.CaptureActive(L);
+        }
+        catch (Exception e)
+        {
+            HunterSlice.Log.Once("questtitle:" + e.Message, "quest title failed: " + e.Message);
+        }
+        return 0;
+    }
+
+    [UnmanagedCallersOnly]
     static int LuaDrawUi(nint L)
     {
         Guarded(Plugin.DrawUI);
+        try
+        {
+            QuestNames.Resolve(L);
+        }
+        catch (Exception e)
+        {
+            HunterSlice.Log.Info("quest names failed: " + e.Message);
+        }
         return 0;
     }
 

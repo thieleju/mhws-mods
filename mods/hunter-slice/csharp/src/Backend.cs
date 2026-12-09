@@ -214,6 +214,8 @@ sealed class Backend
             Timed("publish", Publish);
             return 0.5;
         }
+        // the map stays loaded while disabled, so SelectMap will not set the status again
+        if (!_wasEnabled && AddressMap.Active != null) Status = "ok";
         _wasEnabled = true;
 
         if (AddressMap.Active == null && Now >= _nextMapAttempt)

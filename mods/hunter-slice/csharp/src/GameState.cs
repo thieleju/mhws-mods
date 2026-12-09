@@ -208,6 +208,7 @@ static class GameState
 sealed class Quest
 {
     public int Id;
+    public volatile string Title; // set from the Lua frame callback, see QuestNames.CaptureActive
     public int Deaths;
     public int MaxDeaths;
     public string Status = "None";
