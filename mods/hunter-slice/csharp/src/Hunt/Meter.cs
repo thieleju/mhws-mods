@@ -4,34 +4,37 @@ using System.Globalization;
 
 namespace HunterSlice;
 
+// party damage, DPS and graph points of the current hunt, scan thread only
 static class Meter
 {
     const int MaxPlotPoints = 20000;
     const double RejoinMergeSeconds = 10; // shorter absences (loading screens, party glitches) are not a leave
 
-    static readonly Dictionary<ulong, MeterPlayer> s_members = [];
-    static readonly List<MeterPlayer> s_departed = []; // left the running quest, kept for the hunt history
+    static HuntSession s_session = NewSession(null);
+    static MeterView s_result;
     static bool s_addingParty;
-    static MeterView s_view = NewView();
-    static MeterView s_snapshot;
-    static int s_windowSecondsCount;
 
     public static int PlotVersion;
 
     // the finished quest stays on screen until the hunter is back in a hub, a new quest starts or a free hunt deals damage
-    public static bool ShowingResult => s_snapshot != null && !s_view.Players.Exists(p => p.Damage > 0);
-    public static MeterView Current => ShowingResult ? s_snapshot : s_view;
-    public static IEnumerable<MeterPlayer> Members => s_members.Values;
+    public static bool ShowingResult => s_result != null && !s_session.View.Players.Exists(p => p.Damage > 0);
+    public static MeterView Current => ShowingResult ? s_result : s_session.View;
+    public static IEnumerable<MeterPlayer> Members => s_session.Members.Values;
 
-    static MeterView NewView() => new() { TimeElapsed = GameState.TimeElapsed };
+    static HuntSession NewSession(Quest quest) => new(quest, QuestState.TimeElapsed);
+
+    // a fresh session with the current party, replacing whatever the old one collected
+    static void Begin(Quest quest)
+    {
+        s_session = NewSession(quest);
+        AddCurrentParty();
+        PlotVersion++;
+    }
 
     public static void Reset()
     {
-        s_members.Clear();
-        s_departed.Clear();
-        s_view = NewView();
-        s_snapshot = null;
-        s_windowSecondsCount = 0;
+        s_session = NewSession(null);
+        s_result = null;
         PlotVersion++;
     }
 
@@ -40,9 +43,9 @@ static class Meter
 
     public static void HandleMemberJoin(PartyMember member)
     {
-        if (s_members.ContainsKey(member.Id)) return;
-        double now = GameState.TimeElapsed;
-        bool midQuest = GameState.Quest != null && !s_addingParty;
+        if (s_session.Members.ContainsKey(member.Id)) return;
+        double now = QuestState.TimeElapsed;
+        bool midQuest = QuestState.Quest != null && !s_addingParty;
         var player = midQuest ? TakeDeparted(member) : null;
         if (player != null)
         {
@@ -75,22 +78,22 @@ static class Meter
             };
             player.Stints.Add((now, -1));
         }
-        s_members[member.Id] = player;
-        s_view.Players.Add(player);
+        s_session.Members[member.Id] = player;
+        s_session.View.Players.Add(player);
         PlotVersion++;
         Log.Debug(string.Format(CultureInfo.InvariantCulture, "added player {0} | {1:F2} to party", member.Name, player.JoinedAt));
     }
 
     public static void HandleMemberLeave(PartyMember member)
     {
-        if (!s_members.TryGetValue(member.Id, out var player)) return;
-        s_members.Remove(member.Id);
-        s_view.Players.Remove(player);
-        if (GameState.Quest != null)
+        if (!s_session.Members.TryGetValue(member.Id, out var player)) return;
+        s_session.Members.Remove(member.Id);
+        s_session.View.Players.Remove(player);
+        if (QuestState.Quest != null)
         {
-            player.Stints[^1] = (player.Stints[^1].Join, GameState.TimeElapsed);
+            player.Stints[^1] = (player.Stints[^1].Join, QuestState.TimeElapsed);
             AddTimelinePoint(player, true);
-            s_departed.Add(player);
+            s_session.Departed.Add(player);
         }
         PlotVersion++;
         Log.Debug("removed player " + member.Name + " from party");
@@ -98,10 +101,10 @@ static class Meter
 
     static MeterPlayer TakeDeparted(PartyMember member)
     {
-        int i = s_departed.FindIndex(p => p.Name == member.Name && p.IsNpc == member.IsNpc);
+        int i = s_session.Departed.FindIndex(p => p.Name == member.Name && p.IsNpc == member.IsNpc);
         if (i < 0) return null;
-        var player = s_departed[i];
-        s_departed.RemoveAt(i);
+        var player = s_session.Departed[i];
+        s_session.Departed.RemoveAt(i);
         return player;
     }
 
@@ -110,7 +113,7 @@ static class Meter
         s_addingParty = true;
         try
         {
-            foreach (var member in Player.Party.Values) HandleMemberJoin(member);
+            foreach (var member in Party.Members.Values) HandleMemberJoin(member);
         }
         finally
         {
@@ -118,17 +121,9 @@ static class Meter
         }
     }
 
-    static void ResetMembers()
-    {
-        s_members.Clear();
-        s_departed.Clear();
-        s_view.Players.Clear();
-        PlotVersion++;
-    }
-
     static double CalculateDps(MeterPlayer player)
     {
-        double elapsed = s_view.TimeElapsed;
+        double elapsed = s_session.View.TimeElapsed;
         double time = Config.DpsStrategy switch
         {
             "RelativeToQuest" => elapsed,
@@ -157,7 +152,7 @@ static class Meter
     {
         double window = Config.PlotWindowSeconds;
         int first = 0;
-        while (first < player.PlotX.Count && s_view.TimeElapsed - player.PlotX[first] > window) first++;
+        while (first < player.PlotX.Count && s_session.View.TimeElapsed - player.PlotX[first] > window) first++;
         if (first == 0) return;
         player.PlotX.RemoveRange(0, first);
         player.PlotY.RemoveRange(0, first);
@@ -165,7 +160,7 @@ static class Meter
 
     static void AddPlotPoint(MeterPlayer player)
     {
-        player.PlotX.Add(s_view.TimeElapsed);
+        player.PlotX.Add(s_session.View.TimeElapsed);
         player.PlotY.Add(PlotValue(player));
         if (Config.DiscardOldPlots) DiscardOldPoints(player);
         if (player.PlotX.Count > MaxPlotPoints)
@@ -179,7 +174,7 @@ static class Meter
     static void AddTimelinePoint(MeterPlayer player, bool force)
     {
         var timeline = player.Timeline;
-        double time = s_view.TimeElapsed;
+        double time = s_session.View.TimeElapsed;
         if (!force && timeline.Count > 0 && time - timeline[^1].Time < 2) return;
         timeline.Add((time, player.Damage));
         if (timeline.Count <= 5000) return;
@@ -200,15 +195,15 @@ static class Meter
     static void Recalculate()
     {
         double sampling = Config.PlotSamplingSeconds;
-        int secondsCount = (int)Math.Floor(s_view.TimeElapsed % sampling);
-        bool hasBeenOneSecond = secondsCount != s_windowSecondsCount;
-        s_windowSecondsCount = secondsCount;
+        int secondsCount = (int)Math.Floor(s_session.View.TimeElapsed % sampling);
+        bool hasBeenOneSecond = secondsCount != s_session.WindowSecondsCount;
+        s_session.WindowSecondsCount = secondsCount;
 
         double total = 0;
-        foreach (var player in s_members.Values) total += player.Damage;
+        foreach (var player in s_session.Members.Values) total += player.Damage;
 
         double maxAxisY = 5;
-        foreach (var player in s_members.Values)
+        foreach (var player in s_session.Members.Values)
         {
             player.Percentage = total > 0 ? player.Damage / total * 100 : 0;
             if (hasBeenOneSecond) AddDamageHistory(player, player.Damage);
@@ -218,14 +213,14 @@ static class Meter
             player.Weapon = player.Member.Weapon;
             player.HunterRank = player.Member.HunterRank;
             AddPlotPoint(player);
-            if (GameState.Quest != null) AddTimelinePoint(player, false);
+            if (QuestState.Quest != null) AddTimelinePoint(player, false);
             foreach (double y in player.PlotY)
             {
                 if (y > maxAxisY) maxAxisY = y;
             }
         }
-        s_view.MaxPlotValue = maxAxisY;
-        s_view.Players.Sort((a, b) =>
+        s_session.View.MaxPlotValue = maxAxisY;
+        s_session.View.Players.Sort((a, b) =>
         {
             if (a.Damage != b.Damage) return b.Damage.CompareTo(a.Damage);
             return string.CompareOrdinal(a.Id.ToString(CultureInfo.InvariantCulture), b.Id.ToString(CultureInfo.InvariantCulture));
@@ -236,60 +231,64 @@ static class Meter
     public static void HandleDamageDealt(PartyMember member)
     {
         if (member.Damage <= 0) return;
-        if (!s_members.TryGetValue(member.Id, out var player)) return;
+        if (!s_session.Members.TryGetValue(member.Id, out var player)) return;
         int damage = Math.Max(0, member.Damage + player.DamageOffset);
         if (damage <= 0) return;
-        if (player.Damage <= 0) player.FirstHitAt = GameState.TimeElapsed;
+        if (player.Damage <= 0) player.FirstHitAt = QuestState.TimeElapsed;
         player.Damage = damage;
     }
 
     public static void HandleQuestStart(Quest quest)
     {
-        Combat.Start();
-        s_snapshot = null;
-        ResetMembers();
-        AddCurrentParty();
-        s_view.MaxDeaths = quest.MaxDeaths;
-        s_view.Deaths = quest.Deaths;
+        s_result = null;
+        Begin(quest);
+        s_session.View.MaxDeaths = quest.MaxDeaths;
+        s_session.View.Deaths = quest.Deaths;
     }
 
     public static void HandleQuestEnd(Quest quest, double timeElapsed)
     {
-        s_view.TimeElapsed = timeElapsed;
+        var session = s_session;
+        session.View.TimeElapsed = timeElapsed;
         Recalculate();
-        foreach (var player in s_view.Players) AddTimelinePoint(player, true);
-        History.Record(quest, s_view, s_departed, Combat.Finish(timeElapsed));
-        s_snapshot = s_view;
-        s_members.Clear();
-        s_departed.Clear();
-        s_view = NewView();
+        foreach (var player in session.View.Players) AddTimelinePoint(player, true);
+        HistoryStore.Record(session, timeElapsed);
+        s_result = session.View;
+        s_session = NewSession(null);
         PlotVersion++;
     }
 
     public static void HandleStageUpdate()
     {
-        if (GameState.Quest != null) return;
-        if (Player.InHub) s_snapshot = null;
-        ResetMembers();
-        AddCurrentParty();
-        s_view.MaxDeaths = 0;
+        if (QuestState.Quest != null) return;
+        if (Party.InHub) s_result = null;
+        Begin(null);
     }
 
     public static void HandleTimeElapsedChange(double timeElapsed)
     {
         const double precision = 0.5;
-        double lastUpdate = s_view.TimeElapsed % precision;
+        double lastUpdate = s_session.View.TimeElapsed % precision;
         double newUpdate = timeElapsed % precision;
-        s_view.TimeElapsed = timeElapsed;
+        s_session.View.TimeElapsed = timeElapsed;
         if (newUpdate < lastUpdate) Recalculate();
     }
 
     public static void Update()
     {
-        if (GameState.Quest == null) return;
-        s_view.Deaths = GameState.Quest.Deaths;
-        s_view.MaxDeaths = GameState.Quest.MaxDeaths;
+        if (QuestState.Quest == null) return;
+        s_session.View.Deaths = QuestState.Quest.Deaths;
+        s_session.View.MaxDeaths = QuestState.Quest.MaxDeaths;
     }
+
+    public static void UpdateCombat()
+    {
+        if (s_session.Combat is { } combat && QuestState.Quest != null && Config.TrackCombat) combat.Update(QuestState.TimeElapsed);
+        else CombatRecorder.Discard();
+    }
+
+    public static string DescribeCombat() =>
+        "hook " + HitTracker.State + " (" + HitTracker.Counts + ")" + s_session.Combat?.Describe();
 }
 
 sealed class MeterPlayer

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 
@@ -30,10 +29,10 @@ static class Plugin
 
     public static void Render()
     {
-        if (!Host.IsDrawingUI) Backend.DebugRequested = false;
+        if (!Host.IsDrawingUI) Scanner.DebugRequested = false;
         try
         {
-            if (!s_renderFailed) Overlay.Render(Frame.Current);
+            if (!s_renderFailed) Overlay.Render(OverlaySnapshot.Current);
         }
         catch (Exception e)
         {
@@ -56,7 +55,7 @@ static class Plugin
     {
         try
         {
-            Settings.Draw(Frame.Current);
+            Settings.Draw(OverlaySnapshot.Current);
         }
         catch (Exception e)
         {
@@ -66,11 +65,11 @@ static class Plugin
 
     static void WorkerLoop()
     {
-        History.Load(HistoryDir, Path.Combine(DataDir, "history.jsonl"));
-        Backend backend;
+        HistoryStore.Load(HistoryDir, Path.Combine(DataDir, "history.jsonl"));
+        Scanner backend;
         try
         {
-            backend = new Backend();
+            backend = new Scanner();
         }
         catch (Exception e)
         {
@@ -91,27 +90,5 @@ static class Plugin
             }
             Thread.Sleep(TimeSpan.FromSeconds(wait));
         }
-    }
-}
-
-static class Log
-{
-    static readonly HashSet<string> s_once = [];
-    public static bool DebugEnabled;
-
-    public static void Info(string message) => Host.Log("[HunterSlice] " + message);
-
-    public static void Debug(string message)
-    {
-        if (DebugEnabled) Host.Log("[HunterSlice] [debug] " + message);
-    }
-
-    public static void Once(string key, string message)
-    {
-        lock (s_once)
-        {
-            if (!s_once.Add(key)) return;
-        }
-        Info(message);
     }
 }

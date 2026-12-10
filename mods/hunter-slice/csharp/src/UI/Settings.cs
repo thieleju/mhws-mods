@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using Hexa.NET.ImGui;
 using static HunterSlice.Theme;
+using static HunterSlice.Widgets;
 
 namespace HunterSlice;
 
@@ -23,11 +24,11 @@ static class Settings
     static float s_left, s_controlX, s_right;
     static bool s_firstChip;
 
-    public static void Draw(Frame frame)
+    public static void Draw(OverlaySnapshot frame)
     {
         if (!ImGui.TreeNode("HunterSlice"))
         {
-            Backend.DebugRequested = false;
+            Scanner.DebugRequested = false;
             return;
         }
         ImGui.PushID("hunter_slice");
@@ -49,7 +50,7 @@ static class Settings
         if (changed) Config.MarkChanged();
     }
 
-    static bool DrawPanel(Frame frame)
+    static bool DrawPanel(OverlaySnapshot frame)
     {
         s_left = ImGui.GetCursorPosX();
         float width = ImGui.GetContentRegionAvail().X;
@@ -59,7 +60,7 @@ static class Settings
         bool changed = DrawHeader(frame);
         if (!Config.Enabled)
         {
-            Backend.DebugRequested = false;
+            Scanner.DebugRequested = false;
             return changed;
         }
 
@@ -80,7 +81,7 @@ static class Settings
         return changed;
     }
 
-    static bool DrawHeader(Frame frame)
+    static bool DrawHeader(OverlaySnapshot frame)
     {
         bool changed = false;
         WithFont(Overlay.TitleFont, 20, () => ImGui.TextUnformatted("HunterSlice"));
@@ -114,7 +115,7 @@ static class Settings
             changed |= Switch("##overlay", ref Config.ShowOverlay);
         }
 
-        int count = History.Records.Length;
+        int count = HistoryStore.Records.Length;
         if (Button("##history", HistoryWindow.Open ? "Close hunt history" : "Hunt history (" + count.ToString(Invariant) + ")", true))
             HistoryWindow.Open = !HistoryWindow.Open;
         Tooltip("your finished quests with damage, carts, hunters, buffs and a damage graph");
@@ -133,7 +134,7 @@ static class Settings
         return changed;
     }
 
-    static (string Text, uint Color) StatusOf(Frame frame)
+    static (string Text, uint Color) StatusOf(OverlaySnapshot frame)
     {
         if (Overlay.Error != null) return ("Error", Red);
         if (!Config.Enabled) return ("Off", Gray);
@@ -149,7 +150,7 @@ static class Settings
         };
     }
 
-    static void DrawStatus(Frame frame)
+    static void DrawStatus(OverlaySnapshot frame)
     {
         if (Overlay.Error != null) Banner("The overlay stopped after an error: " + Overlay.Error, Red);
         if (!Config.Enabled || frame.Sequence == 0) return;
@@ -158,7 +159,7 @@ static class Settings
             string version = frame.UnsupportedVersion;
             Banner("Game version " + version + " is not supported yet. Copy MonsterHunterWilds." + version
                 + ".map from HunterPie's Address folder into reframework/data/hunter_slice/maps, then press Reload maps.", Red);
-            if (Button("##reload_unsupported", "Reload maps")) Backend.RequestMapReload();
+            if (Button("##reload_unsupported", "Reload maps")) Scanner.RequestMapReload();
             return;
         }
         if (frame.Status is not "ok" and not "disabled" && !string.IsNullOrEmpty(frame.Message))
@@ -328,12 +329,12 @@ static class Settings
             "Your hits, damage types and buff uptimes, shown in the hunt history.");
     }
 
-    static bool DrawAdvanced(Frame frame)
+    static bool DrawAdvanced(OverlaySnapshot frame)
     {
         ImGui.Dummy(new Vector2(0, 2));
         if (!ImGui.TreeNode("Advanced"))
         {
-            Backend.DebugRequested = false;
+            Scanner.DebugRequested = false;
             return false;
         }
         bool changed = SliderRow("Scan interval", ref Config.ScanInterval, 0.05f, 1f, "%.2f s", Config.DefaultScanInterval,
@@ -364,11 +365,11 @@ static class Settings
             ImGui.EndCombo();
         }
         ImGui.SameLine(0, 8);
-        if (Button("##reload", "Reload maps")) Backend.RequestMapReload();
+        if (Button("##reload", "Reload maps")) Scanner.RequestMapReload();
 
         changed |= SwitchRow("Debug logs", ref Config.DebugLogs, "writes extra lines to re2_framework_log.txt");
         bool debugOpen = ImGui.TreeNode("Debug info");
-        Backend.DebugRequested = debugOpen;
+        Scanner.DebugRequested = debugOpen;
         if (debugOpen)
         {
             DrawDebug(frame);
@@ -489,7 +490,7 @@ static class Settings
         ImGui.EndTooltip();
     }
 
-    static void DrawDebug(Frame frame)
+    static void DrawDebug(OverlaySnapshot frame)
     {
         var info = frame.Debug;
         if (info == null)

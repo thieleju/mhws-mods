@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -161,20 +160,5 @@ static unsafe class Sdk
         if (count == 0) return "";
         var buffer = new byte[count * 2];
         return Mem.Bytes(obj + 0x14, buffer, buffer.Length) ? Encoding.Unicode.GetString(buffer) : null;
-    }
-
-    static readonly Dictionary<string, nint> s_methods = [];
-
-    public static nint CachedMethod(string type, string signature)
-    {
-        string key = type + "::" + signature;
-        lock (s_methods)
-        {
-            if (s_methods.TryGetValue(key, out nint method)) return method;
-            method = FindMethod(type, signature);
-            if (method == 0) Log.Info("method " + key + " not found");
-            s_methods[key] = method;
-            return method;
-        }
     }
 }

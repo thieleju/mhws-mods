@@ -4,7 +4,8 @@ using System.Globalization;
 
 namespace HunterSlice;
 
-static class Player
+// the local player, the party and the stage read from memory, scan thread only
+static class Party
 {
     const int MaxDamageHistorySize = 100;
 
@@ -15,7 +16,7 @@ static class Player
     public static bool InHuntingZone;
     public static bool InHub;
     public static int Weapon = 255;
-    public static readonly Dictionary<ulong, PartyMember> Party = [];
+    public static readonly Dictionary<ulong, PartyMember> Members = [];
     public static int PartySize;
 
     public static string RemoteProbe = "";
@@ -32,7 +33,7 @@ static class Player
         InHuntingZone = false;
         InHub = false;
         Weapon = 255;
-        Party.Clear();
+        Members.Clear();
         PartySize = 0;
     }
 
@@ -167,22 +168,22 @@ static class Player
 
     static void RemoveMember(ulong id)
     {
-        if (!Party.TryGetValue(id, out var member)) return;
-        Party.Remove(id);
+        if (!Members.TryGetValue(id, out var member)) return;
+        Members.Remove(id);
         Log.Debug(string.Format("Removed player from party id: {0:X} {1}", id, member.Name));
         OnMemberLeave?.Invoke(member);
     }
 
     static void ClearParty()
     {
-        foreach (ulong id in new List<ulong>(Party.Keys)) RemoveMember(id);
+        foreach (ulong id in new List<ulong>(Members.Keys)) RemoveMember(id);
     }
 
     static void UpdateMember(PartyMember data)
     {
-        if (!Party.TryGetValue(data.Id, out var member))
+        if (!Members.TryGetValue(data.Id, out var member))
         {
-            Party[data.Id] = data;
+            Members[data.Id] = data;
             Log.Debug(string.Format("Added new player to party id: {0:X} {1} {2}", data.Id, data.Name, data.Weapon));
             OnMemberJoin?.Invoke(data);
             return;
@@ -210,7 +211,7 @@ static class Player
         var keep = new HashSet<ulong>();
         foreach (var data in list) keep.Add(data.Id);
         PartySize = list.Count;
-        foreach (ulong id in new List<ulong>(Party.Keys))
+        foreach (ulong id in new List<ulong>(Members.Keys))
         {
             if (!keep.Contains(id)) RemoveMember(id);
         }
@@ -297,7 +298,7 @@ static class Player
             if (playerPointer == 0) continue;
             ulong playerBase = Mem.Ptr(playerPointer + 0x10);
             int? state = Mem.I32(playerPointer + 0x4C);
-            if (playerBase == 0 || !(state == 6 || Party.ContainsKey(playerBase))) continue;
+            if (playerBase == 0 || !(state == 6 || Members.ContainsKey(playerBase))) continue;
 
             ulong context = Mem.ReadPtr(playerBase, AddressMap.Off("Player::Context"));
             ulong networkInfo = context != 0 ? Mem.Ptr(context + 0x40) : 0;

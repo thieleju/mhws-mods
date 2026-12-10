@@ -1,11 +1,11 @@
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
 using Hexa.NET.ImGui;
 using HexaGen.Runtime;
 
 namespace HunterSlice;
 
+// REFramework plugin entry points and callbacks
 static unsafe class Host
 {
     const int ApiMajor = 1, ApiMinor = 16;
@@ -215,13 +215,8 @@ static unsafe class Host
         }
     }
 
-    public static ulong ManagedSingleton(string name)
-    {
-        byte* text = stackalloc byte[256];
-        int length = Encoding.UTF8.GetBytes(name, new Span<byte>(text, 255));
-        text[length] = 0;
-        return (ulong)s_sdk->GetManagedSingleton(text);
-    }
+    // name is null terminated UTF-8, see GameSingleton
+    public static ulong ManagedSingleton(byte* name) => s_sdk == null ? 0 : (ulong)s_sdk->GetManagedSingleton(name);
 
     public static bool IsDrawingUI => s_functions != null && s_functions->IsDrawingUi() != 0;
 }

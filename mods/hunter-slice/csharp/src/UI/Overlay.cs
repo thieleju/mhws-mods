@@ -3,13 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.IO.Compression;
 using System.Numerics;
-using System.Runtime.InteropServices;
 using Hexa.NET.ImGui;
 
 namespace HunterSlice;
 
+// the meter drawn over the game, render thread only, reads OverlaySnapshot.Current
 static class Overlay
 {
     const uint Gray = 0x3A3E40, Gray200 = 0x1D2022, Gray300 = 0x191C1E;
@@ -45,13 +44,13 @@ static class Overlay
 
     public static int IconCount => s_icons.Count;
 
-    public static void Render(Frame frame)
+    public static void Render(OverlaySnapshot frame)
     {
         HandleDrag();
         EnsureFonts();
         if (!Config.Enabled || !Config.ShowOverlay && !Config.MoveMode) return;
-        if (Config.MoveMode) frame = Preview.Get();
-        bool measure = Backend.DebugRequested;
+        if (Config.MoveMode) frame = OverlayPreview.Get();
+        bool measure = Scanner.DebugRequested;
         if (!measure) DrawMs = -1;
         long start = measure ? Stopwatch.GetTimestamp() : 0;
         var dl = ImGui.GetBackgroundDrawList();
@@ -79,7 +78,7 @@ static class Overlay
         }
     }
 
-    static bool ShouldDraw(Frame frame)
+    static bool ShouldDraw(OverlaySnapshot frame)
     {
         if (Config.MoveMode) return true;
         if (frame.Status != "ok") return false;
@@ -125,39 +124,6 @@ static class Overlay
             s_drag = null;
             s_dragMissed = false;
         }
-    }
-
-    public static void EnsureFonts()
-    {
-        if (s_fontsLoaded) return;
-        s_fontsLoaded = true;
-        string dir = Path.Combine(Plugin.ReframeworkDir, "fonts", "hunter_slice");
-        var atlas = ImGui.GetIO().Fonts;
-        string missing = null;
-        ImFontPtr LoadFont(string file)
-        {
-            string path = Path.Combine(dir, file);
-            if (!File.Exists(path))
-            {
-                missing ??= file;
-                return ImGui.GetFont();
-            }
-            var config = ImGui.ImFontConfig();
-            try
-            {
-                config.FontLoaderFlags = (uint)ImGuiFreeTypeLoaderFlags.LightHinting;
-                config.PixelSnapH = true;
-                return ImGui.AddFontFromFileTTF(atlas, path, 13f, config);
-            }
-            finally
-            {
-                config.Destroy();
-            }
-        }
-        s_regular = LoadFont("WorkSans.ttf");
-        s_medium = LoadFont("WorkSans-Medium.ttf");
-        s_semibold = LoadFont("WorkSans-SemiBold.ttf");
-        FontStatus = missing == null ? "Work Sans" : "fallback, missing reframework/fonts/hunter_slice/" + missing;
     }
 
     static uint Col(uint rgb, float alpha = 1)
@@ -207,7 +173,7 @@ static class Overlay
         return result;
     }
 
-    static (uint Rgb, float Alpha) PlayerColor(FramePlayer player)
+    static (uint Rgb, float Alpha) PlayerColor(OverlayPlayer player)
     {
         uint argb = Config.Colors[Math.Clamp(player.ColorIndex, 0, Config.Colors.Length - 1)];
         return (argb & 0xFFFFFF, (argb >> 24) / 255f);
@@ -310,7 +276,7 @@ static class Overlay
         else dl.AddTriangleFilled(new Vector2(x, top), new Vector2(x + w, top), new Vector2(x + w / 2, top + h), col);
     }
 
-    static void Draw(ImDrawListPtr dl, Frame frame)
+    static void Draw(ImDrawListPtr dl, OverlaySnapshot frame)
     {
         s_opacity = Config.Opacity;
         float s = Config.Scale;
@@ -318,7 +284,7 @@ static class Overlay
         float w = MathF.Round(Config.Width * s);
         float background = Config.BackgroundOpacity;
 
-        var rows = new List<FramePlayer>(frame.Players.Length);
+        var rows = new List<OverlayPlayer>(frame.Players.Length);
         foreach (var player in frame.Players)
         {
             if (player.IsUser || !Config.ShowOnlySelf) rows.Add(player);
@@ -369,7 +335,7 @@ static class Overlay
         }
     }
 
-    static void DrawHeader(ImDrawListPtr dl, Frame frame, float x, float y, float w, float h, float s)
+    static void DrawHeader(ImDrawListPtr dl, OverlaySnapshot frame, float x, float y, float w, float h, float s)
     {
         Icon(dl, "stopwatch", x + 5 * s, y + 5 * s, 18 * s, 18 * s);
         Run[] time = [new(FormatHms(frame.TimeElapsed), 13, s_regular, White100)];
@@ -384,7 +350,7 @@ static class Overlay
         }
     }
 
-    static void DrawPlayer(ImDrawListPtr dl, FramePlayer row, StatusColumns columns, float x, float y, float w, float h, float s)
+    static void DrawPlayer(ImDrawListPtr dl, OverlayPlayer row, StatusColumns columns, float x, float y, float w, float h, float s)
     {
         var (rgb, alpha) = PlayerColor(row);
         float rowOpacity = Config.HighlightSelf && !row.IsUser ? 0.5f : 1;
@@ -451,14 +417,52 @@ static class Overlay
         s_opacity = savedOpacity;
     }
 
+    static void DrawNotice(ImDrawListPtr dl, string[] lines)
+    {
+        s_opacity = 1;
+        float s = Config.Scale;
+        float pad = 10 * s;
+        float width = 0, height = pad;
+        var sizes = new Vector2[lines.Length];
+        for (int i = 0; i < lines.Length; i++)
+        {
+            sizes[i] = Measure(i == 0 ? s_semibold : s_regular, (i == 0 ? 13 : 12) * s, lines[i]);
+            width = MathF.Max(width, sizes[i].X);
+            height += sizes[i].Y + 3 * s;
+        }
+        width += pad * 2;
+        height += pad - 3 * s;
+        float x = Config.X, y = Config.Y, radius = 5 * s;
+        Rect(dl, x, y, width, height, Col(Gray300, 0.9f), radius);
+        Rect(dl, x, y + radius, 3 * s, height - radius * 2, Col(Red));
+        Outline(dl, x, y, width, height, Col(Gray), radius);
+        float ty = y + pad;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            Text(dl, i == 0 ? s_semibold : s_regular, (i == 0 ? 13 : 12) * s, x + pad, ty, Col(i == 0 ? Red : White100), lines[i]);
+            ty += sizes[i].Y + 3 * s;
+        }
+    }
+
+    // config colors are ARGB, ImGui wants ABGR
+    // the meter's graph fill, so the hunt history uses the same colors
+    public static uint PlotFill(int colorIndex, float alpha)
+    {
+        uint argb = Config.Colors[Math.Clamp(colorIndex, 0, Config.Colors.Length - 1)];
+        return ToImGui(Analogous(argb & 0xFFFFFF) | ((uint)Math.Clamp(alpha * (argb >> 24), 0, 255) << 24));
+    }
+
+    public static uint ToImGui(uint argb) =>
+        (argb & 0xFF00FF00) | ((argb & 0xFF) << 16) | ((argb >> 16) & 0xFF);
+
     const float StatusSize = 11.5f, StatusMaxWidth = 28; // raw / element / affinity text
 
     readonly record struct StatusColumns(float StackW, float K0, float K1, float Width);
 
-    static bool HasStatus(FramePlayer row) =>
+    static bool HasStatus(OverlayPlayer row) =>
         Config.ShowStatus && !row.IsNpc && (row.RawAttack != null || row.ElementalAttack != null || row.Affinity != null);
 
-    static void StatusLines(FramePlayer row, List<(string Text, uint Rgb)> lines)
+    static void StatusLines(OverlayPlayer row, List<(string Text, uint Rgb)> lines)
     {
         lines.Clear();
         if (row.RawAttack is not float raw) return;
@@ -466,10 +470,10 @@ static class Overlay
         if (Config.ShowElementalAttack) lines.Add((FormatCapped(row.ElementalAttack ?? 0), Yellow));
     }
 
-    static string AffinityText(FramePlayer row) =>
+    static string AffinityText(OverlayPlayer row) =>
         row.Affinity is float a && Config.ShowAffinity ? a.ToString(Invariant) + "%" : null;
 
-    static StatusColumns MeasureStatus(List<FramePlayer> rows, float innerH, float s)
+    static StatusColumns MeasureStatus(List<OverlayPlayer> rows, float innerH, float s)
     {
         float availH = innerH - 16 * s;
         float stackW = 0, stackH = 0, affinityW = 0, affinityH = 0;
@@ -500,7 +504,7 @@ static class Overlay
         return new StatusColumns(stackW, k0, k1, content > 0 ? content + 6 * s : 0);
     }
 
-    static void DrawStatus(ImDrawListPtr dl, FramePlayer row, StatusColumns columns, float x, float top, float innerH, float s)
+    static void DrawStatus(ImDrawListPtr dl, OverlayPlayer row, StatusColumns columns, float x, float top, float innerH, float s)
     {
         if (columns.Width <= 0 || !HasStatus(row)) return;
         float availH = innerH - 16 * s;
@@ -544,7 +548,7 @@ static class Overlay
         ? Math.Round(value).ToString("F0", Invariant)
         : value.ToString("F2", Invariant) + "/s";
 
-    static void DrawPlot(ImDrawListPtr dl, Frame frame, List<FramePlayer> rows, float x, float y, float w, float h, float s)
+    static void DrawPlot(ImDrawListPtr dl, OverlaySnapshot frame, List<OverlayPlayer> rows, float x, float y, float w, float h, float s)
     {
         double maxY = Math.Max(5, frame.MaxPlotValue) * 1.15;
         double step = NiceStep(maxY, 4);
@@ -606,31 +610,37 @@ static class Overlay
         }
     }
 
-    static void DrawNotice(ImDrawListPtr dl, string[] lines)
+    public static void EnsureFonts()
     {
-        s_opacity = 1;
-        float s = Config.Scale;
-        float pad = 10 * s;
-        float width = 0, height = pad;
-        var sizes = new Vector2[lines.Length];
-        for (int i = 0; i < lines.Length; i++)
+        if (s_fontsLoaded) return;
+        s_fontsLoaded = true;
+        string dir = Path.Combine(Plugin.ReframeworkDir, "fonts", "hunter_slice");
+        var atlas = ImGui.GetIO().Fonts;
+        string missing = null;
+        ImFontPtr LoadFont(string file)
         {
-            sizes[i] = Measure(i == 0 ? s_semibold : s_regular, (i == 0 ? 13 : 12) * s, lines[i]);
-            width = MathF.Max(width, sizes[i].X);
-            height += sizes[i].Y + 3 * s;
+            string path = Path.Combine(dir, file);
+            if (!File.Exists(path))
+            {
+                missing ??= file;
+                return ImGui.GetFont();
+            }
+            var config = ImGui.ImFontConfig();
+            try
+            {
+                config.FontLoaderFlags = (uint)ImGuiFreeTypeLoaderFlags.LightHinting;
+                config.PixelSnapH = true;
+                return ImGui.AddFontFromFileTTF(atlas, path, 13f, config);
+            }
+            finally
+            {
+                config.Destroy();
+            }
         }
-        width += pad * 2;
-        height += pad - 3 * s;
-        float x = Config.X, y = Config.Y, radius = 5 * s;
-        Rect(dl, x, y, width, height, Col(Gray300, 0.9f), radius);
-        Rect(dl, x, y + radius, 3 * s, height - radius * 2, Col(Red));
-        Outline(dl, x, y, width, height, Col(Gray), radius);
-        float ty = y + pad;
-        for (int i = 0; i < lines.Length; i++)
-        {
-            Text(dl, i == 0 ? s_semibold : s_regular, (i == 0 ? 13 : 12) * s, x + pad, ty, Col(i == 0 ? Red : White100), lines[i]);
-            ty += sizes[i].Y + 3 * s;
-        }
+        s_regular = LoadFont("WorkSans.ttf");
+        s_medium = LoadFont("WorkSans-Medium.ttf");
+        s_semibold = LoadFont("WorkSans-SemiBold.ttf");
+        FontStatus = missing == null ? "Work Sans" : "fallback, missing reframework/fonts/hunter_slice/" + missing;
     }
 
     public static ImFontPtr TitleFont => s_semibold;
@@ -641,17 +651,6 @@ static class Overlay
     {
         if (weapon >= 0 && weapon < WeaponIcons.Length) Icon(dl, WeaponIcons[weapon], x, y, size, size, 0xFFFFFFFF);
     }
-
-    // config colors are ARGB, ImGui wants ABGR
-    // the meter's graph fill, so the hunt history uses the same colors
-    public static uint PlotFill(int colorIndex, float alpha)
-    {
-        uint argb = Config.Colors[Math.Clamp(colorIndex, 0, Config.Colors.Length - 1)];
-        return ToImGui(Analogous(argb & 0xFFFFFF) | ((uint)Math.Clamp(alpha * (argb >> 24), 0, 255) << 24));
-    }
-
-    public static uint ToImGui(uint argb) =>
-        (argb & 0xFF00FF00) | ((argb & 0xFF) << 16) | ((argb >> 16) & 0xFF);
 
     static void Icon(ImDrawListPtr dl, string name, float x, float y, float boxW, float boxH, uint tint = 0)
     {
@@ -714,258 +713,5 @@ static class Overlay
         }
         ImGuiP.ImFontAtlasTextureBlockQueueUpload(atlas, tex, rect.X, rect.Y, w, h);
         return id;
-    }
-}
-
-static class Png
-{
-    public static (uint[] Pixels, int Width, int Height) Load(string path)
-    {
-        var data = File.ReadAllBytes(path);
-        int Int(int at) => (data[at] << 24) | (data[at + 1] << 16) | (data[at + 2] << 8) | data[at + 3];
-        int width = 0, height = 0, channels = 0;
-        using var idat = new MemoryStream();
-        for (int at = 8; at + 8 <= data.Length;)
-        {
-            int length = Int(at);
-            string type = System.Text.Encoding.ASCII.GetString(data, at + 4, 4);
-            if (type == "IHDR")
-            {
-                width = Int(at + 8);
-                height = Int(at + 12);
-                byte depth = data[at + 16], color = data[at + 17], interlace = data[at + 20];
-                if (depth != 8 || interlace != 0 || (color != 2 && color != 6)) throw new InvalidDataException("unsupported PNG format");
-                channels = color == 6 ? 4 : 3;
-            }
-            else if (type == "IDAT") idat.Write(data, at + 8, length);
-            else if (type == "IEND") break;
-            at += 12 + length;
-        }
-        if (channels == 0) throw new InvalidDataException("no PNG header");
-
-        idat.Position = 0;
-        using var inflated = new MemoryStream();
-        using (var zlib = new ZLibStream(idat, CompressionMode.Decompress)) zlib.CopyTo(inflated);
-        var raw = inflated.GetBuffer();
-        int stride = width * channels;
-        if (inflated.Length < (long)(stride + 1) * height) throw new InvalidDataException("truncated PNG");
-        var current = new byte[stride];
-        var previous = new byte[stride];
-        var pixels = new uint[width * height];
-        for (int y = 0; y < height; y++)
-        {
-            int offset = y * (stride + 1);
-            byte filter = raw[offset];
-            for (int i = 0; i < stride; i++)
-            {
-                int a = i >= channels ? current[i - channels] : 0;
-                int b = previous[i];
-                int c = i >= channels ? previous[i - channels] : 0;
-                current[i] = (byte)(raw[offset + 1 + i] + filter switch
-                {
-                    1 => a,
-                    2 => b,
-                    3 => (a + b) / 2,
-                    4 => Paeth(a, b, c),
-                    _ => 0,
-                });
-            }
-            for (int x = 0; x < width; x++)
-            {
-                int i = x * channels;
-                uint alpha = channels == 4 ? current[i + 3] : 255u;
-                pixels[y * width + x] = (alpha << 24) | ((uint)current[i + 2] << 16) | ((uint)current[i + 1] << 8) | current[i];
-            }
-            (current, previous) = (previous, current);
-        }
-        return (pixels, width, height);
-    }
-
-    static int Paeth(int a, int b, int c)
-    {
-        int p = a + b - c, pa = Math.Abs(p - a), pb = Math.Abs(p - b), pc = Math.Abs(p - c);
-        return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-    }
-
-    public static uint[] Resize(uint[] source, int w, int h, int tw, int th)
-    {
-        var result = new uint[tw * th];
-        double fx = (double)w / tw, fy = (double)h / th;
-        for (int ty = 0; ty < th; ty++)
-        {
-            double y0 = ty * fy, y1 = y0 + fy;
-            for (int tx = 0; tx < tw; tx++)
-            {
-                double x0 = tx * fx, x1 = x0 + fx;
-                double r = 0, g = 0, b = 0, a = 0, area = 0;
-                for (int sy = (int)y0; sy < Math.Min(h, (int)Math.Ceiling(y1)); sy++)
-                {
-                    double wy = Math.Min(y1, sy + 1) - Math.Max(y0, sy);
-                    for (int sx = (int)x0; sx < Math.Min(w, (int)Math.Ceiling(x1)); sx++)
-                    {
-                        double weight = wy * (Math.Min(x1, sx + 1) - Math.Max(x0, sx));
-                        uint p = source[sy * w + sx];
-                        double pa = (p >> 24) / 255.0 * weight;
-                        r += (p & 0xFF) * pa;
-                        g += ((p >> 8) & 0xFF) * pa;
-                        b += ((p >> 16) & 0xFF) * pa;
-                        a += pa;
-                        area += weight;
-                    }
-                }
-                if (a <= 0) continue;
-                uint Channel(double v) => (uint)Math.Clamp(Math.Round(v / a), 0, 255);
-                uint alpha = (uint)Math.Clamp(Math.Round(a / area * 255), 0, 255);
-                result[ty * tw + tx] = (alpha << 24) | (Channel(b) << 16) | (Channel(g) << 8) | Channel(r);
-            }
-        }
-        return result;
-    }
-}
-
-static class Cursor
-{
-    [StructLayout(LayoutKind.Sequential)]
-    struct Point
-    {
-        public int X, Y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct Rect
-    {
-        public int Left, Top, Right, Bottom;
-    }
-
-    [DllImport("user32.dll")]
-    static extern IntPtr GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
-
-    [DllImport("user32.dll")]
-    static extern bool GetCursorPos(out Point point);
-
-    [DllImport("user32.dll")]
-    static extern bool ScreenToClient(IntPtr window, ref Point point);
-
-    [DllImport("user32.dll")]
-    static extern bool GetClientRect(IntPtr window, out Rect rect);
-
-    [DllImport("user32.dll")]
-    static extern short GetAsyncKeyState(int key);
-
-    [DllImport("user32.dll")]
-    static extern int GetSystemMetrics(int index);
-
-    const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, SM_SWAPBUTTON = 23;
-    static readonly uint s_processId = (uint)Environment.ProcessId;
-    static bool s_failed;
-
-    public static bool TryGet(out Vector2 position, out bool leftDown)
-    {
-        position = default;
-        leftDown = false;
-        if (s_failed) return false;
-        try
-        {
-            IntPtr window = GetForegroundWindow();
-            if (window == IntPtr.Zero) return false;
-            _ = GetWindowThreadProcessId(window, out uint processId);
-            if (processId != s_processId) return true;
-            if (!GetCursorPos(out Point point) || !ScreenToClient(window, ref point)) return false;
-            if (!GetClientRect(window, out Rect client) || client.Right <= 0 || client.Bottom <= 0) return false;
-            var display = ImGui.GetIO().DisplaySize;
-            position = new Vector2(point.X * display.X / client.Right, point.Y * display.Y / client.Bottom);
-            int button = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
-            leftDown = (GetAsyncKeyState(button) & 0x8000) != 0;
-            return true;
-        }
-        catch (Exception)
-        {
-            s_failed = true;
-            return false;
-        }
-    }
-}
-
-static class Preview
-{
-    const int Seconds = 600, SampleSeconds = 10;
-    static Frame s_frame;
-    static string s_strategy;
-
-    public static Frame Get()
-    {
-        if (s_frame != null && s_strategy == Config.PlotStrategy) return s_frame;
-        s_strategy = Config.PlotStrategy;
-        s_frame = Build(s_strategy);
-        return s_frame;
-    }
-
-    static Frame Build(string strategy)
-    {
-        (string Name, int Weapon, int Color, double Dps, float Raw, double Element, float Affinity)[] hunters =
-        [
-            ("You", 3, 0, 142, 1180, 420, 35),
-            ("Hunter 2", 0, 2, 118, 1320, 0, 20),
-            ("Hunter 3", 10, 3, 96, 980, 380, 45),
-            ("Hunter 4", 11, 4, 71, 860, 510, 30),
-        ];
-        double total = 0;
-        foreach (var hunter in hunters) total += hunter.Dps;
-
-        var random = new Random(7);
-        var players = new FramePlayer[hunters.Length];
-        double maxPlot = 0;
-        for (int i = 0; i < hunters.Length; i++)
-        {
-            var hunter = hunters[i];
-            var plot = new float[(Seconds / SampleSeconds + 1) * 2];
-            double damage = 0, average = 0;
-            for (int point = 0, t = 0; t <= Seconds; t += SampleSeconds, point++)
-            {
-                double dps = Math.Max(0, hunter.Dps * (1 + 0.45 * Math.Sin(t / 37.0 + i) + 0.25 * (random.NextDouble() - 0.5)));
-                damage += dps * SampleSeconds;
-                average = point == 0 ? dps : average * 0.8 + dps * 0.2;
-                double value = strategy switch
-                {
-                    "TotalDamage" => damage,
-                    "MovingAverageDamagePerSecond" => average,
-                    _ => t == 0 ? 0 : damage / t,
-                };
-                plot[point * 2] = t;
-                plot[point * 2 + 1] = (float)value;
-                maxPlot = Math.Max(maxPlot, value);
-            }
-            players[i] = new FramePlayer
-            {
-                Name = hunter.Name,
-                Damage = (int)(hunter.Dps * Seconds),
-                Dps = hunter.Dps,
-                Percentage = hunter.Dps / total * 100,
-                IsIncreasing = i % 2 == 0,
-                Weapon = hunter.Weapon,
-                HunterRank = 999 - i * 137,
-                IsUser = i == 0,
-                ColorIndex = hunter.Color,
-                RawAttack = hunter.Raw,
-                ElementalAttack = hunter.Element > 0 ? hunter.Element : null,
-                Affinity = hunter.Affinity,
-                Plot = plot,
-            };
-        }
-        return new Frame
-        {
-            Sequence = -1,
-            Status = "ok",
-            InHuntingZone = true,
-            InQuest = true,
-            TimeElapsed = Seconds,
-            Deaths = 1,
-            MaxDeaths = 3,
-            MaxPlotValue = maxPlot,
-            Players = players,
-        };
     }
 }

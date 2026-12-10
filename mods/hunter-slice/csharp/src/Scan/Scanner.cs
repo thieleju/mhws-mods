@@ -7,7 +7,8 @@ using System.Linq;
 
 namespace HunterSlice;
 
-sealed class Backend
+// the scan thread's loop: reads the game, updates the meter and publishes OverlaySnapshot.Current
+sealed class Scanner
 {
     const double MapRetrySeconds = 2;
     static readonly string[] RequiredStatics = [
@@ -17,6 +18,7 @@ sealed class Backend
     const int MaxPlotPointsOut = 400;
     static readonly string[] PartOrder = ["player", "hud", "monsters", "quest", "party", "meter", "publish"];
 
+    static readonly GameSingleton PlayerManager = new("app.PlayerManager");
     static volatile bool s_mapReloadRequested;
     public static volatile bool DebugRequested;
 
@@ -48,7 +50,7 @@ sealed class Backend
     long _published;
     string _loggedStatus;
 
-    public Backend()
+    public Scanner()
     {
         var module = Process.GetCurrentProcess().MainModule;
         Mem.Base = (ulong)(long)module.BaseAddress;
@@ -57,25 +59,25 @@ sealed class Backend
         GameVersion = string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}.{3}",
             info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
 
-        Player.OnStageUpdate = () =>
+        Party.OnStageUpdate = () =>
         {
-            GameState.HandleStageUpdate();
+            QuestState.HandleStageUpdate();
             Meter.HandleStageUpdate();
         };
-        Player.OnMemberJoin = Meter.HandleMemberJoin;
-        Player.OnMemberLeave = Meter.HandleMemberLeave;
-        Player.OnDamageDealt = Meter.HandleDamageDealt;
-        GameState.OnQuestStart = Meter.HandleQuestStart;
-        GameState.OnQuestEnd = Meter.HandleQuestEnd;
-        GameState.OnTimeElapsedChange = Meter.HandleTimeElapsedChange;
+        Party.OnMemberJoin = Meter.HandleMemberJoin;
+        Party.OnMemberLeave = Meter.HandleMemberLeave;
+        Party.OnDamageDealt = Meter.HandleDamageDealt;
+        QuestState.OnQuestStart = Meter.HandleQuestStart;
+        QuestState.OnQuestEnd = Meter.HandleQuestEnd;
+        QuestState.OnTimeElapsedChange = Meter.HandleTimeElapsedChange;
     }
 
     double Now => _clock.Elapsed.TotalSeconds;
 
     static void ResetGame()
     {
-        Player.Reset();
-        GameState.Reset();
+        Party.Reset();
+        QuestState.Reset();
         TargetKeys.ClearQuestTargets();
         TargetKeys.ClearMonsters();
         Meter.Reset();
@@ -91,7 +93,7 @@ sealed class Backend
             if (value == 0) return false;
             report.Add(string.Format("{0} -> 0x{1:X}", name, value));
         }
-        ulong playerManager = Host.ManagedSingleton("app.PlayerManager");
+        ulong playerManager = PlayerManager.Get();
         if (playerManager == 0) return false;
         if (playerManager != Mem.StaticOf(map, "Game::PlayerManager")) return false;
         _mapReport.Clear();
@@ -171,16 +173,16 @@ sealed class Backend
         Mem.ReadCount = 0;
         Timed("player", () =>
         {
-            Player.ScanBasic();
-            Player.ScanStage();
-            Player.ScanWeapon();
+            Party.ScanBasic();
+            Party.ScanStage();
+            Party.ScanWeapon();
         });
-        Timed("hud", GameState.ScanHud);
-        Timed("monsters", GameState.ScanMonsters);
-        Timed("quest", GameState.ScanQuest);
-        Timed("party", Player.ScanParty);
+        Timed("hud", QuestState.ScanHud);
+        Timed("monsters", QuestState.ScanMonsters);
+        Timed("quest", QuestState.ScanQuest);
+        Timed("party", Party.ScanParty);
         Timed("meter", Meter.Update);
-        Timed("combat", Combat.Update);
+        Timed("combat", Meter.UpdateCombat);
         _readsPerScan = Mem.ReadCount;
     }
 
@@ -273,12 +275,12 @@ sealed class Backend
             _nextDebug = Now + 1;
             _debug = BuildDebug();
         }
-        var players = new FramePlayer[view.Players.Count];
+        var players = new OverlayPlayer[view.Players.Count];
         for (int i = 0; i < players.Length; i++)
         {
             var p = view.Players[i];
             var m = p.Member;
-            players[i] = new FramePlayer
+            players[i] = new OverlayPlayer
             {
                 Name = p.Name ?? "",
                 Damage = p.Damage,
@@ -301,7 +303,7 @@ sealed class Backend
             _loggedStatus = Status;
             Log.Info("status " + Status + (string.IsNullOrEmpty(Message) ? "" : ": " + Message));
         }
-        Frame.Current = new Frame
+        OverlaySnapshot.Current = new OverlaySnapshot
         {
             Sequence = ++_published,
             Status = Status,
@@ -309,9 +311,9 @@ sealed class Backend
             Warning = Warning ?? "",
             UnsupportedVersion = UnsupportedVersion ?? "",
             Maps = [.. Maps.Select(map => (map.File, map.VersionText))],
-            InHuntingZone = Player.InHuntingZone,
-            HudOpen = GameState.IsHudOpen,
-            InQuest = GameState.Quest != null,
+            InHuntingZone = Party.InHuntingZone,
+            HudOpen = QuestState.IsHudOpen,
+            InQuest = QuestState.Quest != null,
             ShowingResult = Meter.ShowingResult,
             TimeElapsed = Math.Floor(view.TimeElapsed),
             Deaths = view.Deaths,
@@ -346,26 +348,26 @@ sealed class Backend
     {
         var ci = CultureInfo.InvariantCulture;
         string F(double? value, string format = "F1") => value?.ToString(format, ci) ?? "-";
-        var quest = GameState.Quest;
+        var quest = QuestState.Quest;
         var game = new List<(string, string, int)>
         {
             ("Game version", GameVersion, 0),
             ("Address map", AddressMap.Active?.File ?? "none", AddressMap.Active == null ? 2 : 0),
-            ("Player", string.Format(ci, "{0}  HR {1}  at 0x{2:X}", Player.Name, Player.HighRank, Player.Address), 0),
-            ("Stage", string.Format(ci, "{0}  hunting zone: {1}  game menu open: {2}", Player.StageId, Player.InHuntingZone, GameState.IsHudOpen), 0),
+            ("Player", string.Format(ci, "{0}  HR {1}  at 0x{2:X}", Party.Name, Party.HighRank, Party.Address), 0),
+            ("Stage", string.Format(ci, "{0}  hunting zone: {1}  game menu open: {2}", Party.StageId, Party.InHuntingZone, QuestState.IsHudOpen), 0),
             ("Quest", quest == null ? "none" : string.Format(ci, "{0}  {1}  carts {2}/{3}  {4:F0} s left",
                 quest.Id, quest.Status, quest.Deaths, quest.MaxDeaths, quest.TimeLeft), 0),
-            ("Time elapsed", F(GameState.TimeElapsed, "F2") + " s", 0),
+            ("Time elapsed", F(QuestState.TimeElapsed, "F2") + " s", 0),
             ("Quest targets", TargetKeys.DescribeQuest(), 0),
             ("Monsters", TargetKeys.DescribeMonsters(), 0),
-            ("Combat", Combat.Describe(), HitTracker.Active || !Config.TrackCombat ? 0 : 1),
+            ("Combat", Meter.DescribeCombat(), HitTracker.Active || !Config.TrackCombat ? 0 : 1),
         };
-        if (Player.RemoteProbe != "") game.Add(("Remote read", Player.RemoteProbe, 1));
+        if (Party.RemoteProbe != "") game.Add(("Remote read", Party.RemoteProbe, 1));
         if (Mem.Failure != null) game.Add(("Failed static", Mem.Failure, 1));
         if (_lastError != null) game.Add(("Last error", _lastError, 2));
 
         var party = new List<string[]>();
-        foreach (var m in Player.Party.Values)
+        foreach (var m in Party.Members.Values)
         {
             party.Add([
                 m.Name, m.HunterRank.ToString(ci),
@@ -393,56 +395,4 @@ sealed class Backend
             Parts = parts,
         };
     }
-}
-
-sealed class DebugInfo
-{
-    public (string Key, string Value, int Level)[] Game = [];
-    public string[] MapReport = [];
-    public string[][] Party = [];
-    public string[][] Meter = [];
-    public double ScanMs = -1;
-    public long Reads;
-    public (string Name, double Ms)[] Parts = [];
-}
-
-// Immutable snapshot published by the scan thread for the render thread
-sealed class Frame
-{
-    public static volatile Frame Current = new();
-
-    public long Sequence;
-    public string Status = "starting";
-    public string Message = "Starting...";
-    public string Warning = "";
-    public string UnsupportedVersion = "";
-    public (string File, string Version)[] Maps = [];
-    public bool InHuntingZone;
-    public bool HudOpen;
-    public bool InQuest;
-    public bool ShowingResult;
-    public double TimeElapsed;
-    public int Deaths;
-    public int MaxDeaths;
-    public double MaxPlotValue = 5;
-    public FramePlayer[] Players = [];
-    public DebugInfo Debug;
-}
-
-sealed class FramePlayer
-{
-    public string Name;
-    public int Damage;
-    public double Dps;
-    public double Percentage;
-    public bool IsIncreasing;
-    public int Weapon;
-    public int HunterRank;
-    public bool IsUser;
-    public bool IsNpc;
-    public int ColorIndex;
-    public float? Affinity;
-    public float? RawAttack;
-    public double? ElementalAttack;
-    public float[] Plot;
 }

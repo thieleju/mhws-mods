@@ -3,103 +3,65 @@ using System.Collections.Generic;
 
 namespace HunterSlice;
 
-sealed class CombatStats
-{
-    public int Hits;
-    public double Physical, Element, Fixed, Biggest;
-    public List<MotionStat> Motions = [];
-    public List<BuffStat> Buffs = [];
-}
-
-sealed class MotionStat
-{
-    public MotionKind Kind;
-    public ItemRole Role;
-    public int Guide = -1, SubGuide = -1, Weapon = -1, Item;
-    public string Type, SubType;
-    public int Hits;
-    public double Damage, Max;
-}
-
-sealed class BuffStat
-{
-    public string Id, Name, Group;
-    public float[] Segments = [];
-
-    public double Uptime(double duration)
-    {
-        double active = 0;
-        for (int i = 0; i + 1 < Segments.Length; i += 2) active += Segments[i + 1] - Segments[i];
-        return duration > 0 ? Math.Clamp(active / duration, 0, 1) : 0;
-    }
-}
-
-// the local hunter's hits and buffs during a quest, scan thread only
-static class Combat
+// the local hunter's hits and buffs during one quest, scan thread only
+sealed class CombatRecorder
 {
     const double SampleSeconds = 0.5, MergeGapSeconds = 1.5;
 
-    static CombatStats s_stats;
-    static readonly Dictionary<MotionKey, MotionStat> s_motions = [];
-    static readonly Dictionary<string, (BuffStat Stat, List<float> Segments, double Start, double LastSeen)> s_buffs = [];
     static readonly Dictionary<nint, string> s_typeNames = [];
-    static double s_nextSample;
     static readonly byte[] s_consumables = new byte[0xB0];
 
-    public static void Start()
-    {
-        s_stats = new CombatStats();
-        s_motions.Clear();
-        s_buffs.Clear();
-        s_nextSample = 0;
-        HitTracker.Clear();
-    }
+    readonly CombatStats _stats = new();
+    readonly Dictionary<MotionKey, MotionStat> _motions = [];
+    readonly Dictionary<string, (BuffStat Stat, List<float> Segments, double Start, double LastSeen)> _buffs = [];
+    double _nextSample;
 
-    public static CombatStats Finish(double end)
+    public CombatRecorder() => HitTracker.Clear();
+
+    public CombatStats Finish(double end)
     {
-        var stats = s_stats;
-        s_stats = null;
-        if (stats == null || !Config.TrackCombat) return null;
-        Drain(stats);
-        stats.Motions = [.. s_motions.Values];
-        stats.Motions.Sort((a, b) => b.Damage.CompareTo(a.Damage));
-        foreach (var (stat, segments, start, lastSeen) in s_buffs.Values)
+        Drain();
+        _stats.Physical = Math.Round(_stats.Physical);
+        _stats.Element = Math.Round(_stats.Element);
+        _stats.Fixed = Math.Round(_stats.Fixed);
+        _stats.Biggest = Math.Round(_stats.Biggest);
+        foreach (var motion in _motions.Values)
+        {
+            motion.Damage = Math.Round(motion.Damage);
+            motion.Max = Math.Round(motion.Max);
+        }
+        _stats.Motions = [.. _motions.Values];
+        _stats.Motions.Sort((a, b) => b.Damage.CompareTo(a.Damage));
+        foreach (var (stat, segments, start, lastSeen) in _buffs.Values)
         {
             if (start >= 0) Close(segments, start, Math.Min(end, lastSeen + SampleSeconds));
             if (segments.Count == 0) continue;
             stat.Segments = [.. segments];
-            stats.Buffs.Add(stat);
+            _stats.Buffs.Add(stat);
         }
-        s_buffs.Clear();
-        s_motions.Clear();
-        return stats;
+        return _stats;
     }
 
-    public static void Update()
+    public void Update(double now)
     {
-        var stats = s_stats;
-        if (stats == null || GameState.Quest == null || !Config.TrackCombat)
-        {
-            while (HitTracker.TryTake(out _)) { }
-            return;
-        }
-        Drain(stats);
-        double now = GameState.TimeElapsed;
-        if (now < s_nextSample) return;
-        s_nextSample = now + SampleSeconds;
+        Drain();
+        if (now < _nextSample) return;
+        _nextSample = now + SampleSeconds;
         SampleBuffs(now);
     }
 
-    public static string Describe()
+    // hits outside of a recorded quest are dropped
+    public static void Discard()
     {
-        var stats = s_stats;
-        string text = "hook " + HitTracker.State + " (" + HitTracker.Counts + ")";
-        if (stats != null) text += string.Format(System.Globalization.CultureInfo.InvariantCulture, "  hits {0}  attacks {1}  buffs {2}", stats.Hits, s_motions.Count, s_buffs.Count);
-        return text;
+        while (HitTracker.TryTake(out _)) { }
     }
 
-    static void Drain(CombatStats stats)
+    public string Describe() => string.Format(System.Globalization.CultureInfo.InvariantCulture,
+        "  hits {0}  attacks {1}  buffs {2}", _stats.Hits, _motions.Count, _buffs.Count);
+
+    void Drain()
     {
+        var stats = _stats;
         while (HitTracker.TryTake(out var hit))
         {
             stats.Hits++;
@@ -110,7 +72,7 @@ static class Combat
             else stats.Physical += hit.Damage * share;
             stats.Element += hit.Damage * (1 - share);
             var key = hit.Motion;
-            if (!s_motions.TryGetValue(key, out var motion))
+            if (!_motions.TryGetValue(key, out var motion))
             {
                 motion = new MotionStat
                 {
@@ -118,7 +80,7 @@ static class Combat
                     SubGuide = key.SubGuide, SubType = TypeName(key.SubType),
                     Weapon = key.Weapon, Item = key.Item, Role = key.Role,
                 };
-                s_motions[key] = motion;
+                _motions[key] = motion;
             }
             motion.Hits++;
             motion.Damage += hit.Damage;
@@ -133,16 +95,16 @@ static class Combat
         return name;
     }
 
-    static void SampleBuffs(double now)
+    void SampleBuffs(double now)
     {
-        ulong player = Player.Address;
+        ulong player = Party.Address;
         if (player == 0) return;
         foreach (var (id, name, group, active) in ReadBuffs(player)) Track(id, name, group, active, now);
     }
 
-    static void Track(string id, string name, string group, bool active, double now)
+    void Track(string id, string name, string group, bool active, double now)
     {
-        if (!s_buffs.TryGetValue(id, out var entry))
+        if (!_buffs.TryGetValue(id, out var entry))
         {
             if (!active) return;
             entry = (new BuffStat { Id = id, Name = name, Group = group }, [], -1, now);
@@ -166,7 +128,7 @@ static class Combat
             Close(entry.Segments, entry.Start, now);
             entry.Start = -1;
         }
-        s_buffs[id] = entry;
+        _buffs[id] = entry;
     }
 
     static void Close(List<float> segments, double start, double end)

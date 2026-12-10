@@ -4,6 +4,7 @@ using System.Text;
 
 namespace HunterSlice;
 
+// reads of the game's memory that fail instead of crashing on bad pointers
 static class Mem
 {
     [DllImport("kernel32.dll")]
