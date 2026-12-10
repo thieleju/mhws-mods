@@ -13,6 +13,7 @@ static class Player
     public static int HighRank;
     public static int StageId = -1;
     public static bool InHuntingZone;
+    public static bool InHub;
     public static int Weapon = 255;
     public static readonly Dictionary<ulong, PartyMember> Party = [];
     public static int PartySize;
@@ -29,6 +30,7 @@ static class Player
         HighRank = 0;
         StageId = -1;
         InHuntingZone = false;
+        InHub = false;
         Weapon = 255;
         Party.Clear();
         PartySize = 0;
@@ -57,6 +59,7 @@ static class Player
         bool isInSafeAreaForced = stageId is 14 or 12;
 
         InHuntingZone = !isSafeZone && stageId >= 0 && !isInSafeAreaForced && !isLoading && Name != "";
+        InHub = isInSafeAreaForced && !isLoading;
 
         if (isLoading) SetStage(-1);
         if (stageId != StageId && isLoading) return;

@@ -15,6 +15,7 @@ A damage meter overlay in the style of HunterPie.
 - DPS counted from the quest start, from joining the quest or from the first hit
 - Quest timer and deaths in the header
 - Hunt history window: every finished quest with result, duration, carts, hunters, damage, DPS, stats and a damage graph
+- Your damage breakdown per hunt (physical, element, fixed, status & other), damage by attack and an uptime timeline of your items, songs, skills and ailments, recorded from a native hook on the game's hit marker and memory reads
 - The game is read on a separate thread; the game's render thread only draws
 
 ## Installation

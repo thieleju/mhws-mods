@@ -1,60 +1,19 @@
-using System;
 using System.Collections.Concurrent;
-using System.Diagnostics;
+using System.Collections.Generic;
 using System.Globalization;
-using System.Runtime.InteropServices;
-using System.Text;
 
 namespace HunterSlice;
 
-// (MissionManager.getQuestData -> QuestUtil.getQuestTitleText -> MessageUtil.createQuestTitleMessage),
 static unsafe class QuestNames
 {
-    const int RegistryIndex = -1000000 - 1000; // LUA_REGISTRYINDEX for LUAI_MAXSTACK = 1000000
-    const int LuaTypeString = 4, LuaTypeFunction = 6;
     const int MaxAttempts = 3, LookupsPerFrame = 4;
     const double RetrySeconds = 5;
 
-    const string Script = """
-        local mission_type = sdk.find_type_definition("app.MissionManager")
-        local quest_util = sdk.find_type_definition("app.QuestUtil")
-        local message_util = sdk.find_type_definition("app.MessageUtil")
-        local get_data = mission_type and mission_type:get_method("getQuestData(app.MissionIDList.ID)")
-        local get_title = quest_util and quest_util:get_method("getQuestTitleText(app.user_data.QuestData)")
-        local create = message_util and message_util:get_method("createQuestTitleMessage(ace.cGUIMessageInfo)")
-        local get_active = mission_type and mission_type:get_method("get_ActiveQuestData()")
-        local active_type = sdk.find_type_definition("app.cActiveQuestData")
-        local get_active_title = active_type and active_type:get_method("get_TitleText()")
-        -- id < 0: the running quest, as the game titles it (investigations name their monster)
-        return function(id)
-            local manager = sdk.get_managed_singleton("app.MissionManager")
-            if manager == nil or create == nil then return nil end
-            local info
-            if id < 0 then
-                if get_active == nil or get_active_title == nil then return "" end
-                local active = get_active:call(manager)
-                if active == nil then return nil end
-                info = get_active_title:call(active)
-            else
-                if get_data == nil or get_title == nil then return "" end
-                local data = get_data:call(manager, id)
-                if data == nil then return "" end
-                info = get_title:call(nil, data)
-            end
-            if info == nil then return "" end
-            local text = create:call(nil, info)
-            if type(text) ~= "string" then return "" end
-            text = text:gsub("<[^>]*>", ""):gsub("%s+", " ")
-            return text:match("^%s*(.-)%s*$")
-        end
-        """;
-
     static readonly ConcurrentDictionary<int, string> s_names = new();
     static readonly ConcurrentDictionary<int, (int Attempts, double Next)> s_pending = new();
-    static readonly Stopwatch s_clock = Stopwatch.StartNew();
-    static readonly byte[] s_script = Encoding.UTF8.GetBytes(Script);
-    static readonly void* s_key = NativeMemory.Alloc(1); // registry key of the lookup function
-    static bool s_broken;
+    static double s_nextCapture;
+    static int s_targetVersion = -1;
+    static Quest s_capturing;
 
     public static string Title(int id)
     {
@@ -65,164 +24,107 @@ static unsafe class QuestNames
 
     static string Fallback(int id) => "Quest " + id.ToString(CultureInfo.InvariantCulture);
 
-    static double s_nextCapture;
+    public static void Frame(double now)
+    {
+        CaptureActive(now);
+        if (s_pending.IsEmpty) return;
+        int budget = LookupsPerFrame;
+        foreach (var (id, state) in s_pending)
+        {
+            if (state.Next > now) continue;
+            if (budget-- <= 0) break;
+            string name = ById(id);
+            if (name == null) s_pending[id] = (state.Attempts, now + RetrySeconds);
+            else if (name.Length > 0)
+            {
+                s_names[id] = name;
+                s_pending.TryRemove(id, out _);
+            }
+            else if (state.Attempts + 1 >= MaxAttempts)
+            {
+                Log.Debug("no title for mission " + id);
+                s_names[id] = Fallback(id);
+                s_pending.TryRemove(id, out _);
+            }
+            else s_pending[id] = (state.Attempts + 1, now + RetrySeconds);
+        }
+    }
 
-    // stores the running quest's title in it, called with REFramework's lua_State every frame
-    public static void CaptureActive(nint L)
+    // investigations share one mission id, only the running quest's own title names their monster
+    static void CaptureActive(double now)
     {
         var quest = GameState.Quest;
-        if (s_broken || quest == null || quest.Title != null) return;
-        double now = s_clock.Elapsed.TotalSeconds;
-        if (now < s_nextCapture) return;
+        if (quest == null || now < s_nextCapture) return;
         s_nextCapture = now + 1;
-        int top = lua_gettop(L);
-        try
+        if (quest != s_capturing)
         {
-            string title = Lookup(L, -1);
-            if (!string.IsNullOrEmpty(title))
-            {
-                quest.Title = title;
-                Log.Debug("quest title: " + title);
-            }
+            s_capturing = quest;
+            s_targetVersion = -1;
         }
-        catch (Exception e)
+        if (quest.Title == null)
         {
-            s_broken = true;
-            Log.Info("quest names disabled: " + e.Message);
+            ulong manager = Host.ManagedSingleton("app.MissionManager");
+            ulong active = manager != 0 ? Call("app.MissionManager", "get_ActiveQuestData()", manager) ?? 0 : 0;
+            string title = active != 0 ? TitleText(Call("app.cActiveQuestData", "get_TitleText()", active) ?? 0) : null;
+            if (!string.IsNullOrEmpty(title)) quest.Title = title;
         }
-        finally
+        // the quest starts while still in the hub, the map is the one hunted in
+        if (quest.Stage == null && Player.InHuntingZone && Player.StageId >= 0) quest.Stage = StageName(Player.StageId);
+        int version = quest.TargetVersion;
+        if (version != s_targetVersion && TargetNames(quest.Targets()) is string targets)
         {
-            lua_settop(L, top);
+            s_targetVersion = version;
+            quest.Target = targets;
+            Log.Debug("quest " + quest.Title + ": " + targets + " in " + quest.Stage);
         }
     }
 
-    public static void Resolve(nint L)
+    static string TargetNames((int Id, int Role, int Legendary)[] targets)
     {
-        if (s_broken || s_pending.IsEmpty) return;
-        double now = s_clock.Elapsed.TotalSeconds;
-        int budget = LookupsPerFrame;
-        int top = lua_gettop(L);
-        try
+        if (targets.Length == 0) return null;
+        nint method = Sdk.CachedMethod("app.EnemyDef", "Name(app.EnemyDef.ID, app.EnemyDef.ROLE_ID, app.EnemyDef.LEGENDARY_ID)");
+        var names = new List<string>();
+        byte* result = stackalloc byte[136];
+        foreach (var (id, role, legendary) in targets)
         {
-            foreach (var (id, state) in s_pending)
-            {
-                if (state.Next > now) continue;
-                if (budget-- <= 0) break;
-                string name = Lookup(L, id);
-                if (name == null) s_pending[id] = (state.Attempts, now + RetrySeconds); // game not ready
-                else if (name.Length > 0)
-                {
-                    s_names[id] = name;
-                    s_pending.TryRemove(id, out _);
-                }
-                else if (state.Attempts + 1 >= MaxAttempts)
-                {
-                    // event or arena quests without quest data keep the plain id
-                    Log.Debug("no title for mission " + id);
-                    s_names[id] = Fallback(id);
-                    s_pending.TryRemove(id, out _);
-                }
-                else s_pending[id] = (state.Attempts + 1, now + RetrySeconds);
-            }
+            if (!Sdk.InvokeInto(method, 0, [id, role, legendary], result)) return null;
+            string name = GameThread.Message(result);
+            if (string.IsNullOrEmpty(name)) return null;
+            if (!names.Contains(name)) names.Add(name);
         }
-        catch (Exception e)
-        {
-            s_broken = true;
-            Log.Info("quest names disabled: " + e.Message);
-        }
-        finally
-        {
-            lua_settop(L, top);
-        }
+        return string.Join(" and ", names);
     }
 
-    static string Lookup(nint L, int id)
+    static string StageName(int stage)
     {
-        if (lua_rawgetp(L, RegistryIndex, s_key) != LuaTypeFunction)
-        {
-            lua_settop(L, -2);
-            if (!Load(L)) return null;
-            lua_rawgetp(L, RegistryIndex, s_key);
-        }
-        lua_pushinteger(L, id);
-        if (lua_pcallk(L, 1, 1, 0, 0, 0) != 0)
-        {
-            Log.Debug("quest name " + id + ": " + ToString(L, -1));
-            lua_settop(L, -2);
-            return null;
-        }
-        string name = lua_type(L, -1) == LuaTypeString ? ToString(L, -1) : null;
-        lua_settop(L, -2);
-        return name;
+        nint method = Sdk.CachedMethod("app.GUIUtilApp.MapUtil", "getStageFullName(app.FieldDef.STAGE, System.Guid)");
+        byte* guid = stackalloc byte[16];
+        new System.Span<byte>(guid, 16).Clear();
+        if (method == 0 || Sdk.Invoke(method, 0, [stage, (nint)guid]) == null) return null;
+        return GameThread.Message(guid);
     }
 
-    // compiles the script and keeps the function it returns in the registry
-    static bool Load(nint L)
+    static string ById(int id)
     {
-        int status;
-        fixed (byte* script = s_script, chunkName = "=hunter_slice_quest_names"u8, mode = "t"u8)
-        {
-            var source = new Source { Data = script, Length = (nuint)s_script.Length };
-            status = lua_load(L, &Read, &source, chunkName, mode);
-        }
-        if (status == 0) status = lua_pcallk(L, 0, 1, 0, 0, 0);
-        if (status != 0 || lua_type(L, -1) != LuaTypeFunction)
-        {
-            s_broken = true;
-            Log.Info("quest names disabled: " + (status != 0 ? ToString(L, -1) : "script returned no function"));
-            lua_settop(L, -2);
-            return false;
-        }
-        lua_rawsetp(L, RegistryIndex, s_key);
-        return true;
+        ulong manager = Host.ManagedSingleton("app.MissionManager");
+        if (manager == 0) return null;
+        ulong? data = Call("app.MissionManager", "getQuestData(app.MissionIDList.ID)", manager, id);
+        if (data == null) return null;
+        if (data == 0) return "";
+        ulong info = Call("app.QuestUtil", "getQuestTitleText(app.user_data.QuestData)", 0, (nint)data.Value) ?? 0;
+        return TitleText(info) ?? "";
     }
 
-    struct Source
+    static string TitleText(ulong info)
     {
-        public byte* Data;
-        public nuint Length;
+        if (info == 0) return null;
+        ulong text = Call("app.MessageUtil", "createQuestTitleMessage(ace.cGUIMessageInfo)", 0, (nint)info) ?? 0;
+        return GameThread.CleanText(Sdk.ManagedString(text));
     }
 
-    [UnmanagedCallersOnly]
-    static byte* Read(nint L, void* data, nuint* size)
+    static ulong? Call(string type, string signature, ulong self, params nint[] args)
     {
-        var source = (Source*)data;
-        *size = source->Length;
-        source->Length = 0;
-        return *size == 0 ? null : source->Data;
+        nint method = Sdk.CachedMethod(type, signature);
+        return method == 0 ? null : Sdk.Invoke(method, (nint)self, args);
     }
-
-    static string ToString(nint L, int index)
-    {
-        nuint length;
-        byte* text = lua_tolstring(L, index, &length);
-        return text == null ? "" : Encoding.UTF8.GetString(text, (int)length);
-    }
-
-    [DllImport("lua54")]
-    static extern int lua_gettop(nint L);
-
-    [DllImport("lua54")]
-    static extern void lua_settop(nint L, int index);
-
-    [DllImport("lua54")]
-    static extern int lua_load(nint L, delegate* unmanaged<nint, void*, nuint*, byte*> reader, void* data, byte* chunkName, byte* mode);
-
-    [DllImport("lua54")]
-    static extern int lua_pcallk(nint L, int args, int results, int handler, nint context, nint continuation);
-
-    [DllImport("lua54")]
-    static extern int lua_rawgetp(nint L, int index, void* key);
-
-    [DllImport("lua54")]
-    static extern void lua_rawsetp(nint L, int index, void* key);
-
-    [DllImport("lua54")]
-    static extern void lua_pushinteger(nint L, long value);
-
-    [DllImport("lua54")]
-    static extern int lua_type(nint L, int index);
-
-    [DllImport("lua54")]
-    static extern byte* lua_tolstring(nint L, int index, nuint* length);
 }

@@ -88,9 +88,14 @@ static class GameState
             return true;
         });
 
+        var quest = Quest;
         foreach (ulong address in s_monsters)
         {
-            TargetKeys.AddMonster(Mem.ReadPtrI32(address, AddressMap.Off("Monster::TargetKey")) ?? 0);
+            int key = Mem.ReadPtrI32(address, AddressMap.Off("Monster::TargetKey")) ?? 0;
+            TargetKeys.AddMonster(key);
+            if (quest == null || !TargetKeys.IsQuestTarget(key)) continue;
+            ulong data = Mem.ReadPtr(address, AddressMap.Off("Monster::BasicData"));
+            if (data != 0) quest.AddTarget(Mem.I32(data + 0x48) ?? -1, Mem.I32(data + 0x4C) ?? 0, Mem.I32(data + 0x50) ?? 0);
         }
     }
 
@@ -208,7 +213,28 @@ static class GameState
 sealed class Quest
 {
     public int Id;
-    public volatile string Title; // set from the Lua frame callback, see QuestNames.CaptureActive
+    public volatile string Title; // set on the game thread, see QuestNames.CaptureActive
+    public volatile string Target; // names of the target monsters seen so far
+    public volatile string Stage;
+    public volatile int TargetVersion;
+    readonly List<(int Id, int Role, int Legendary)> _targets = [];
+
+    // scan thread: a target monster in the area, with role and legendary id for "Tempered" and similar
+    public void AddTarget(int id, int role, int legendary)
+    {
+        if (id < 0) return;
+        lock (_targets)
+        {
+            if (_targets.Contains((id, role, legendary))) return;
+            _targets.Add((id, role, legendary));
+        }
+        TargetVersion++;
+    }
+
+    public (int Id, int Role, int Legendary)[] Targets()
+    {
+        lock (_targets) return [.. _targets];
+    }
     public int Deaths;
     public int MaxDeaths;
     public string Status = "None";

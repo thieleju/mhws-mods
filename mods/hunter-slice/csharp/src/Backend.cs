@@ -180,6 +180,7 @@ sealed class Backend
         Timed("quest", GameState.ScanQuest);
         Timed("party", Player.ScanParty);
         Timed("meter", Meter.Update);
+        Timed("combat", Combat.Update);
         _readsPerScan = Mem.ReadCount;
     }
 
@@ -311,6 +312,7 @@ sealed class Backend
             InHuntingZone = Player.InHuntingZone,
             HudOpen = GameState.IsHudOpen,
             InQuest = GameState.Quest != null,
+            ShowingResult = Meter.ShowingResult,
             TimeElapsed = Math.Floor(view.TimeElapsed),
             Deaths = view.Deaths,
             MaxDeaths = view.MaxDeaths,
@@ -356,6 +358,7 @@ sealed class Backend
             ("Time elapsed", F(GameState.TimeElapsed, "F2") + " s", 0),
             ("Quest targets", TargetKeys.DescribeQuest(), 0),
             ("Monsters", TargetKeys.DescribeMonsters(), 0),
+            ("Combat", Combat.Describe(), HitTracker.Active || !Config.TrackCombat ? 0 : 1),
         };
         if (Player.RemoteProbe != "") game.Add(("Remote read", Player.RemoteProbe, 1));
         if (Mem.Failure != null) game.Add(("Failed static", Mem.Failure, 1));
@@ -417,6 +420,7 @@ sealed class Frame
     public bool InHuntingZone;
     public bool HudOpen;
     public bool InQuest;
+    public bool ShowingResult;
     public double TimeElapsed;
     public int Deaths;
     public int MaxDeaths;

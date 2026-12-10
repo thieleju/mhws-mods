@@ -26,13 +26,15 @@ static unsafe class Host
         public PluginVersion* Version;
         public PluginFunctions* Functions;
         public nint RendererData;
-        public SdkData* Sdk;
+        public Sdk.Data* Sdk;
     }
 
     struct PluginFunctions
     {
         public delegate* unmanaged<delegate* unmanaged<nint, void>, byte> OnLuaStateCreated, OnLuaStateDestroyed;
-        public nint OnPresent, OnPreApplicationEntry, OnPostApplicationEntry;
+        public nint OnPresent;
+        public delegate* unmanaged<byte*, delegate* unmanaged<void>, byte> OnPreApplicationEntry;
+        public nint OnPostApplicationEntry;
         public nint LockLua, UnlockLua, OnDeviceReset, OnMessage;
         public delegate* unmanaged<byte*, byte*, void> LogError, LogWarn, LogInfo;
         public delegate* unmanaged<byte> IsDrawingUi;
@@ -40,20 +42,10 @@ static unsafe class Host
         public delegate* unmanaged<delegate* unmanaged<nint, void>, byte> OnImGuiFrame, OnImGuiDrawUi;
     }
 
-    struct SdkData
-    {
-        public SdkFunctions* Functions;
-    }
-
-    struct SdkFunctions
-    {
-        public nint GetTdb, GetResourceManager, GetVmContext, TypeOf;
-        public delegate* unmanaged<byte*, nint> GetManagedSingleton;
-    }
 #pragma warning restore CS0649
 
     static PluginFunctions* s_functions;
-    static SdkFunctions* s_sdk;
+    static Sdk.Functions* s_sdk;
     static nint s_module;
     static int s_imgui; // 0 unchecked, 1 ok, -1 unusable
     static volatile bool s_scriptUi;
@@ -74,6 +66,7 @@ static unsafe class Host
         {
             s_functions = param->Functions;
             s_sdk = param->Sdk->Functions;
+            Sdk.Initialize(param->Sdk);
             s_module = param->Module;
             // REFramework exports the cimgui API itself
             LibraryLoader.InterceptLibraryLoad += (string name, out nint pointer) =>
@@ -85,6 +78,10 @@ static unsafe class Host
             s_functions->OnImGuiDrawUi(&OnImGuiDrawUi);
             s_functions->OnLuaStateCreated(&OnLuaStateCreated);
             s_functions->OnLuaStateDestroyed(&OnLuaStateDestroyed);
+            fixed (byte* entry = "BeginRendering"u8)
+            {
+                if (s_functions->OnPreApplicationEntry(entry, &OnGameFrame) == 0) HunterSlice.Log.Info("no game frame callback: quest titles and attack names stay unresolved");
+            }
             Plugin.Start();
             return 1;
         }
@@ -169,16 +166,6 @@ static unsafe class Host
             s_scriptUi = error == null;
             if (error != null) HunterSlice.Log.Info("settings stay in their own menu entry: " + error);
 
-            lua_settop(L, top);
-            fixed (byte* re = "re"u8, onFrame = "on_frame"u8)
-            {
-                if (lua_getglobal(L, re) == LuaTypeTable && lua_getfield(L, -1, onFrame) == LuaTypeFunction)
-                {
-                    lua_pushcclosure(L, &LuaFrame, 0);
-                    if (lua_pcallk(L, 1, 0, 0, 0, 0) != 0) HunterSlice.Log.Info("quest titles unavailable: re.on_frame failed");
-                }
-                else HunterSlice.Log.Info("quest titles unavailable: no re.on_frame");
-            }
         }
         catch (Exception e)
         {
@@ -195,31 +182,22 @@ static unsafe class Host
     static void OnLuaStateDestroyed(nint L) => s_scriptUi = false;
 
     [UnmanagedCallersOnly]
-    static int LuaFrame(nint L)
+    static void OnGameFrame()
     {
         try
         {
-            QuestNames.CaptureActive(L);
+            GameThread.Frame();
         }
         catch (Exception e)
         {
-            HunterSlice.Log.Once("questtitle:" + e.Message, "quest title failed: " + e.Message);
+            HunterSlice.Log.Once("gameframe:" + e.Message, "game frame callback failed: " + e);
         }
-        return 0;
     }
 
     [UnmanagedCallersOnly]
     static int LuaDrawUi(nint L)
     {
         Guarded(Plugin.DrawUI);
-        try
-        {
-            QuestNames.Resolve(L);
-        }
-        catch (Exception e)
-        {
-            HunterSlice.Log.Info("quest names failed: " + e.Message);
-        }
         return 0;
     }
 

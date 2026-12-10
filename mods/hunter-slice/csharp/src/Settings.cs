@@ -2,315 +2,341 @@ using System;
 using System.Globalization;
 using System.Numerics;
 using Hexa.NET.ImGui;
+using static HunterSlice.Theme;
 
 namespace HunterSlice;
 
+// the HunterSlice entry in REFramework's "Script Generated UI"
 static class Settings
 {
-    const uint Hint = 0xFFB4B4B4, Bad = 0xFF5050FF, Warn = 0xFF22A5F6;
-    const float ItemWidth = 220;
     static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
     static readonly string[] DpsStrategies = ["RelativeToQuest", "RelativeToJoin", "RelativeToFirstHit"];
-    static readonly string[] DpsStrategyLabels = ["Quest start", "Joining the quest (default)", "First hit"];
+    static readonly string[] DpsStrategyLabels = ["Quest start", "Joining", "First hit"];
     static readonly string[] PlotStrategies = ["TotalDamage", "DamagePerSecond", "MovingAverageDamagePerSecond"];
-    static readonly string[] PlotStrategyLabels = ["Total damage", "DPS (default)", "Moving average DPS"];
+    static readonly string[] PlotStrategyLabels = ["Total", "DPS", "Average"];
     static readonly string[] ColorLabels = ["You", "Player 1", "Player 2", "Player 3", "Player 4", "Support hunters (NPC)"];
+    static readonly string[] ColorShortLabels = ["You", "P1", "P2", "P3", "P4", "NPC"];
+    const float SwatchWidth = 38;
+
+    // local x positions inside the panel: left edge, start of the control column, right edge
+    static float s_left, s_controlX, s_right;
+    static bool s_firstChip;
 
     public static void Draw(Frame frame)
     {
-        if (!ImGui.TreeNode("Hunter Slice"))
+        if (!ImGui.TreeNode("HunterSlice"))
         {
             Backend.DebugRequested = false;
             return;
         }
         ImGui.PushID("hunter_slice");
-        BeginBox();
-        bool changed = Check("Enabled", ref Config.Enabled);
-        if (Config.Enabled)
+        Theme.Push();
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, Panel);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(14, 12));
+        bool changed = false;
+        if (ImGui.BeginChild("panel", Vector2.Zero, ImGuiChildFlags.AutoResizeY | ImGuiChildFlags.AlwaysUseWindowPadding,
+            ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
-            ImGui.SameLine();
-            ImGui.Spacing();
-            ImGui.SameLine();
-            changed |= DrawPosition();
-            DrawStatus(frame);
-            ImGui.Spacing();
-            changed |= DrawVisibility();
-            ImGui.Spacing();
-            changed |= DrawContent();
-            ImGui.Spacing();
-            DrawHistoryButton();
-            changed |= DrawAppearance();
-            changed |= DrawDeveloperOptions(frame);
+            changed = DrawPanel(frame);
         }
-        else
-        {
-            Backend.DebugRequested = false;
-            DrawHistoryButton();
-        }
-        EndBox();
+        ImGui.EndChild();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor();
+        Theme.Pop();
         ImGui.PopID();
         ImGui.TreePop();
         if (changed) Config.MarkChanged();
     }
 
-    static void DrawHistoryButton()
+    static bool DrawPanel(Frame frame)
     {
-        int count = History.Records.Length;
-        string label = HistoryWindow.Open ? "Close hunt history" : "Hunt history (" + count.ToString(Invariant) + ")";
-        if (ImGui.Button(label + "###history")) HistoryWindow.Open = !HistoryWindow.Open;
-        Tooltip("your finished quests with damage, carts, hunters and a damage graph");
-    }
+        s_left = ImGui.GetCursorPosX();
+        float width = ImGui.GetContentRegionAvail().X;
+        s_right = s_left + width;
+        s_controlX = s_left + Math.Clamp(width * 0.42f, 140, 260);
 
-    const float BoxPadding = 8;
-
-    static void BeginBox()
-    {
-        ImGui.BeginGroup();
-        ImGui.Spacing();
-        ImGui.Indent(BoxPadding);
-    }
-
-    static void EndBox()
-    {
-        ImGui.Unindent(BoxPadding);
-        ImGui.Spacing();
-        ImGui.EndGroup();
-        float grow = BoxPadding / 2;
-        var min = ImGui.GetItemRectMin() - new Vector2(grow, grow);
-        var max = ImGui.GetItemRectMax() + new Vector2(grow, grow);
-        ImGui.GetWindowDrawList().AddRect(min, max, ImGui.GetColorU32(ImGuiCol.Border), ImGui.GetStyle().FrameRounding,
-            ImDrawFlags.RoundCornersAll, 1f);
-    }
-
-    static void Colored(string text, uint color)
-    {
-        ImGui.PushStyleColor(ImGuiCol.Text, color);
-        ImGui.TextUnformatted(text);
-        ImGui.PopStyleColor();
-    }
-
-    static void Tooltip(string text)
-    {
-        if (!ImGui.IsItemHovered()) return;
-        ImGui.BeginTooltip();
-        ImGui.TextUnformatted(text);
-        ImGui.EndTooltip();
-    }
-
-    static bool Check(string label, ref bool value, string help = null)
-    {
-        bool changed = ImGui.Checkbox(label, ref value);
-        if (help != null) Tooltip(help);
-        return changed;
-    }
-
-    static bool InvertedCheck(string label, ref bool value, string help = null)
-    {
-        bool inverted = !value;
-        bool changed = ImGui.Checkbox(label, ref inverted);
-        if (help != null) Tooltip(help);
-        if (changed) value = !inverted;
-        return changed;
-    }
-
-    static bool Slider(string label, ref float value, float min, float max, string format = "%.2f", string help = null)
-    {
-        ImGui.SetNextItemWidth(ItemWidth);
-        bool changed = ImGui.SliderFloat(label, ref value, min, max, format);
-        if (help != null) Tooltip(help);
-        return changed;
-    }
-
-    static bool Drag(string label, ref int value, int min, int max, string help = null)
-    {
-        ImGui.SetNextItemWidth(ItemWidth);
-        bool changed = ImGui.DragInt(label, ref value, 1f, min, max);
-        if (help != null) Tooltip(help);
-        return changed;
-    }
-
-    static bool Combo(string label, ref string value, string[] values, string[] labels, string help = null)
-    {
-        int index = Array.IndexOf(values, value);
-        if (index < 0) index = 1;
-        bool changed = false;
-        ImGui.SetNextItemWidth(ItemWidth);
-        if (ImGui.BeginCombo(label, labels[index]))
+        bool changed = DrawHeader(frame);
+        if (!Config.Enabled)
         {
-            for (int i = 0; i < values.Length; i++)
-            {
-                if (ImGui.Selectable(labels[i], i == index) && i != index)
-                {
-                    value = values[i];
-                    changed = true;
-                }
-            }
-            ImGui.EndCombo();
+            Backend.DebugRequested = false;
+            return changed;
         }
-        if (help != null) Tooltip(help);
+
+        bool dim = !Config.ShowOverlay;
+        if (dim)
+        {
+            ImGui.Spacing();
+            Banner("Overlay hidden. Damage, buffs and the hunt history are still recorded.", Hint);
+            ImGui.PushStyleVar(ImGuiStyleVar.Alpha, ImGui.GetStyle().Alpha * 0.55f);
+        }
+        changed |= DrawVisibility();
+        changed |= DrawColumns();
+        changed |= DrawDamage();
+        changed |= DrawAppearance();
+        if (dim) ImGui.PopStyleVar();
+        changed |= DrawHistory();
+        changed |= DrawAdvanced(frame);
         return changed;
+    }
+
+    static bool DrawHeader(Frame frame)
+    {
+        bool changed = false;
+        WithFont(Overlay.TitleFont, 20, () => ImGui.TextUnformatted("HunterSlice"));
+        var (status, color) = StatusOf(frame);
+        var titleMin = ImGui.GetItemRectMin();
+        float titleH = ImGui.GetItemRectSize().Y;
+        WithFont(Overlay.MediumFont, 12.5f, () =>
+        {
+            var dl = ImGui.GetWindowDrawList();
+            var size = ImGui.CalcTextSize(status) + new Vector2(30, 6);
+            var pos = new Vector2(ScreenX(s_right) - size.X, titleMin.Y + (titleH - size.Y) / 2);
+            dl.AddRectFilled(pos, pos + size, C(Alpha(color, 0x2A)), size.Y / 2);
+            dl.AddCircleFilled(pos + new Vector2(12, size.Y / 2), 3.5f, C(color));
+            dl.AddText(pos + new Vector2(21, 3), C(color), status);
+            if (ImGui.IsMouseHoveringRect(pos, pos + size) && !string.IsNullOrEmpty(frame.Message) && ImGui.IsWindowHovered())
+                ImGui.SetTooltip(frame.Message);
+        });
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Enabled");
+        Tooltip("turns HunterSlice off completely: no overlay and no recording");
+        ImGui.SameLine(0, 10);
+        changed |= Switch("##enabled", ref Config.Enabled);
+        if (Config.Enabled)
+        {
+            ImGui.SameLine(0, 28);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Overlay");
+            Tooltip("hides only the meter; damage, buffs and the hunt history are still recorded");
+            ImGui.SameLine(0, 10);
+            changed |= Switch("##overlay", ref Config.ShowOverlay);
+        }
+
+        int count = History.Records.Length;
+        if (Button("##history", HistoryWindow.Open ? "Close hunt history" : "Hunt history (" + count.ToString(Invariant) + ")", true))
+            HistoryWindow.Open = !HistoryWindow.Open;
+        Tooltip("your finished quests with damage, carts, hunters, buffs and a damage graph");
+        if (Config.Enabled)
+        {
+            ImGui.SameLine(0, 8);
+            if (Button("##move", Config.MoveMode ? "Lock position" : "Move overlay"))
+            {
+                Config.MoveMode = !Config.MoveMode;
+                changed = true;
+            }
+            Tooltip("while unlocked the meter is always shown and can be dragged with the mouse");
+            if (Config.MoveMode) Banner("Drag the meter with the mouse, then press Lock position.", Yellow);
+        }
+        DrawStatus(frame);
+        return changed;
+    }
+
+    static (string Text, uint Color) StatusOf(Frame frame)
+    {
+        if (Overlay.Error != null) return ("Error", Red);
+        if (!Config.Enabled) return ("Off", Gray);
+        if (frame.UnsupportedVersion != "") return ("Unsupported", Red);
+        if (frame.Sequence == 0) return ("Starting", Gray);
+        return frame.Status switch
+        {
+            "ok" => ("Tracking", Green),
+            "error" => ("Error", Red),
+            "unsupported" => ("Unsupported", Red),
+            "disabled" => ("Off", Gray),
+            _ => ("Waiting", Yellow),
+        };
     }
 
     static void DrawStatus(Frame frame)
     {
-        if (Overlay.Error != null) Colored("The overlay stopped after an error: " + Overlay.Error, Bad);
+        if (Overlay.Error != null) Banner("The overlay stopped after an error: " + Overlay.Error, Red);
+        if (!Config.Enabled || frame.Sequence == 0) return;
         if (frame.UnsupportedVersion != "")
         {
             string version = frame.UnsupportedVersion;
-            Colored("Game version " + version + " is not supported yet.", Bad);
-            Colored("Copy MonsterHunterWilds." + version + ".map from HunterPie's Address folder", Hint);
-            Colored("into reframework/data/hunter_slice/maps, then press Reload maps.", Hint);
-            if (ImGui.Button("Reload maps")) Backend.RequestMapReload();
+            Banner("Game version " + version + " is not supported yet. Copy MonsterHunterWilds." + version
+                + ".map from HunterPie's Address folder into reframework/data/hunter_slice/maps, then press Reload maps.", Red);
+            if (Button("##reload_unsupported", "Reload maps")) Backend.RequestMapReload();
             return;
         }
-        if (frame.Sequence == 0) Colored("Starting... (no data from the scan thread yet)", Hint);
-        else if (frame.Status != "ok") Colored(frame.Message != "" ? frame.Message : "Status: " + frame.Status, frame.Status == "error" ? Bad : Hint);
-        if (frame.Warning != "") Colored(frame.Warning, Warn);
-    }
-
-    static bool DrawPosition()
-    {
-        bool changed = false;
-        if (ImGui.Button(Config.MoveMode ? "Lock position" : "Move overlay"))
-        {
-            Config.MoveMode = !Config.MoveMode;
-            changed = true;
-        }
-        Tooltip("while unlocked the meter is always shown and can be dragged with the mouse");
-        if (Config.MoveMode)
-        {
-            ImGui.SameLine();
-            Colored("drag the meter with the mouse", Warn);
-        }
-        return changed;
+        if (frame.Status is not "ok" and not "disabled" && !string.IsNullOrEmpty(frame.Message))
+            Banner(frame.Message, frame.Status == "error" ? Red : Yellow);
+        if (frame.Warning != "") Banner(frame.Warning, Yellow);
     }
 
     static bool DrawVisibility()
     {
-        bool changed = InvertedCheck("Also show in villages and base camps", ref Config.OnlyInHuntingZone,
-            "HunterPie only shows the meter in hunting areas");
-        changed |= Check("Hide while a game menu is open", ref Config.HideWhenUiOpen, "map, item box, quest board and other menus");
-        changed |= Check("Show only my own row", ref Config.ShowOnlySelf);
-        changed |= Check("Dim the other players", ref Config.HighlightSelf, "draws the other rows at half opacity");
+        Section("Visibility");
+        bool everywhere = !Config.OnlyInHuntingZone;
+        bool changed = SwitchRow("Show in villages and base camps", ref everywhere, "HunterPie only shows the meter in hunting areas");
+        if (changed) Config.OnlyInHuntingZone = !everywhere;
+        changed |= SwitchRow("Hide while a game menu is open", ref Config.HideWhenUiOpen, "map, item box, quest board and other menus");
+        changed |= SwitchRow("Only my own row", ref Config.ShowOnlySelf);
+        changed |= SwitchRow("Dim the other players", ref Config.HighlightSelf, "draws the other rows at half opacity");
         return changed;
     }
 
-    static bool DrawContent()
+    static bool DrawColumns()
     {
-        bool changed = Check("DPS", ref Config.ShowDps);
-        ImGui.SameLine();
-        changed |= Check("Total damage", ref Config.ShowDamage);
-        ImGui.SameLine();
-        changed |= Check("Hunter rank (Lv.)", ref Config.ShowHr);
-        ImGui.SameLine();
-        changed |= Check("DPS graph", ref Config.ShowPlot);
+        Section("Columns");
+        s_firstChip = true;
+        bool changed = ChipToggle("DPS", ref Config.ShowDps, "damage per second");
+        changed |= ChipToggle("Total damage", ref Config.ShowDamage, "damage dealt so far");
+        changed |= ChipToggle("HR", ref Config.ShowHr, "hunter rank (Lv.) next to the name");
+        changed |= ChipToggle("Graph", ref Config.ShowPlot, "DPS graph under the rows");
 
-        changed |= Check("Attack and affinity", ref Config.ShowStatus,
-            "box next to the weapon icon: raw attack (white), elemental attack (yellow)\nand affinity (violet) of every player, like HunterPie");
-        if (Config.ShowStatus)
-        {
-            ImGui.Indent(20);
-            changed |= Check("Raw attack", ref Config.ShowRawAttack);
-            ImGui.SameLine();
-            changed |= Check("Elemental attack", ref Config.ShowElementalAttack);
-            ImGui.SameLine();
-            changed |= Check("Affinity", ref Config.ShowAffinity);
-            ImGui.Unindent(20);
-        }
+        const string statusHelp = "box next to the weapon icon, like HunterPie";
+        bool raw = Config.ShowStatus && Config.ShowRawAttack;
+        bool element = Config.ShowStatus && Config.ShowElementalAttack;
+        bool affinity = Config.ShowStatus && Config.ShowAffinity;
+        if (ChipToggle("Raw", ref raw, "raw attack (white), " + statusHelp)) changed |= SetStatus(0, raw);
+        if (ChipToggle("Element", ref element, "elemental attack (yellow), " + statusHelp)) changed |= SetStatus(1, element);
+        if (ChipToggle("Affinity", ref affinity, "affinity (violet), " + statusHelp)) changed |= SetStatus(2, affinity);
+        return changed;
+    }
 
-        changed |= Combo("DPS counted from", ref Config.DpsStrategy, DpsStrategies, DpsStrategyLabels,
-            "which time the damage is divided by, same options as HunterPie");
-        if (Config.ShowPlot)
+    // the status box is shown as soon as one of its three values is on
+    static bool SetStatus(int which, bool on)
+    {
+        if (on && !Config.ShowStatus)
         {
-            changed |= Combo("Graph shows", ref Config.PlotStrategy, PlotStrategies, PlotStrategyLabels,
-                "Moving average DPS = damage of the last N seconds / N,\nso there is no spike at the start of a hunt");
-            if (Config.PlotStrategy == "MovingAverageDamagePerSecond")
-                changed |= Drag("Average over (s)", ref Config.PlotSamplingSeconds, 1, 60, "length of the moving average window in seconds");
-            changed |= Check("Only show the last seconds of the graph", ref Config.DiscardOldPlots,
-                "removes older points, the graph scrolls and the scale follows the recent values");
-            if (Config.DiscardOldPlots) changed |= Drag("Visible time (s)", ref Config.PlotWindowSeconds, 5, 120);
+            Config.ShowStatus = true;
+            Config.ShowRawAttack = Config.ShowElementalAttack = Config.ShowAffinity = false;
         }
+        if (which == 0) Config.ShowRawAttack = on;
+        else if (which == 1) Config.ShowElementalAttack = on;
+        else Config.ShowAffinity = on;
+        Config.ShowStatus = Config.ShowRawAttack || Config.ShowElementalAttack || Config.ShowAffinity;
+        return true;
+    }
+
+    static bool DrawDamage()
+    {
+        Section("Damage");
+        bool changed = SegmentedRow("DPS counted from", ref Config.DpsStrategy, DpsStrategies, DpsStrategyLabels,
+            "which time the damage is divided by, same options as HunterPie (default: Joining)");
+        ImGui.BeginDisabled(!Config.ShowPlot);
+        changed |= SegmentedRow("Graph shows", ref Config.PlotStrategy, PlotStrategies, PlotStrategyLabels,
+            "Average = damage of the last N seconds / N,\nso there is no spike at the start of a hunt");
+        ImGui.BeginDisabled(Config.PlotStrategy != "MovingAverageDamagePerSecond");
+        changed |= IntSliderRow("Average over", ref Config.PlotSamplingSeconds, 1, 60, "%d s", Config.DefaultPlotSeconds,
+            "length of the moving average window");
+        ImGui.EndDisabled();
+
+        Label("Scrolling graph", "removes older points, the graph scrolls and the scale follows the recent values", 160);
+        changed |= Switch("##scrolling", ref Config.DiscardOldPlots);
+        ImGui.SameLine(0, 10);
+        ImGui.BeginDisabled(!Config.DiscardOldPlots);
+        ImGui.SetNextItemWidth(s_right - ImGui.GetCursorPosX() - ResetWidth - 6);
+        changed |= ImGui.SliderInt("##visible", ref Config.PlotWindowSeconds, 5, 120, "last %d s");
+        ImGui.SameLine(0, 6);
+        if (ResetIcon("##reset_visible", Config.PlotWindowSeconds != Config.DefaultPlotSeconds))
+        {
+            Config.PlotWindowSeconds = Config.DefaultPlotSeconds;
+            changed = true;
+        }
+        ImGui.EndDisabled();
+        ImGui.EndDisabled();
         return changed;
     }
 
     static bool DrawAppearance()
     {
-        if (!ImGui.TreeNode("Appearance")) return false;
-        bool changed = Slider("Scale", ref Config.Scale, 0.5f, 3f, "%.2fx", "1.0 = HunterPie size at 1080p");
-        changed |= Slider("Text size", ref Config.TextScale, 0.8f, 1.5f, "%.2fx", "text only, on top of Scale");
-        changed |= Drag("Width", ref Config.Width, 200, 1200);
-        changed |= Slider("Opacity", ref Config.Opacity, 0.1f, 1f);
-        changed |= Slider("Background opacity", ref Config.BackgroundOpacity, 0f, 1f);
-        changed |= Drag("Position X", ref Config.X, -2000, 8000);
-        changed |= Drag("Position Y", ref Config.Y, -2000, 8000);
-        if (ImGui.Button("Reset appearance"))
+        Section("Appearance");
+        bool changed = SliderRow("Scale", ref Config.Scale, 0.5f, 3f, "%.2fx", Config.DefaultScale, "1.0 = HunterPie size at 1080p");
+        changed |= SliderRow("Text size", ref Config.TextScale, 0.8f, 1.5f, "%.2fx", Config.DefaultTextScale, "text only, on top of Scale");
+        changed |= IntSliderRow("Width", ref Config.Width, 200, 1200, "%d px", Config.DefaultWidth);
+        changed |= PercentRow("Opacity", ref Config.Opacity, 0.1f, Config.DefaultOpacity);
+        changed |= PercentRow("Background", ref Config.BackgroundOpacity, 0f, Config.DefaultBackgroundOpacity);
+
+        Label("Position", "top left corner of the meter in pixels, or use Move overlay to drag it", 160);
+        float w = (s_right - ImGui.GetCursorPosX() - ResetWidth - 14) / 2;
+        ImGui.SetNextItemWidth(w);
+        changed |= ImGui.DragInt("##x", ref Config.X, 1, -2000, 8000, "X  %d");
+        ImGui.SameLine(0, 8);
+        ImGui.SetNextItemWidth(w);
+        changed |= ImGui.DragInt("##y", ref Config.Y, 1, -2000, 8000, "Y  %d");
+        ImGui.SameLine(0, 6);
+        if (ResetIcon("##reset_position", Config.X != Config.DefaultX || Config.Y != Config.DefaultY))
         {
-            Config.ResetAppearance();
+            Config.X = Config.DefaultX;
+            Config.Y = Config.DefaultY;
             changed = true;
         }
-        ImGui.Spacing();
-        ImGui.TextUnformatted("Player colors");
+
         changed |= DrawColors();
-        ImGui.TreePop();
         return changed;
     }
 
     static bool DrawColors()
     {
+        Label("Player colors", "click to change the color of the damage bar and graph line, right-click to reset", SwatchWidth * ColorLabels.Length);
         bool changed = false;
-        var flags = ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.BordersOuterH
-            | ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.NoHostExtendX;
-        if (!ImGui.BeginTable("hunter_slice_colors", 3, flags)) return false;
-        ImGui.TableSetupColumn("Player");
-        ImGui.TableSetupColumn("Color");
-        ImGui.TableSetupColumn("Default");
-        ImGui.TableHeadersRow();
+        var dl = ImGui.GetWindowDrawList();
         for (int i = 0; i < Config.Colors.Length; i++)
         {
+            if (i > 0) ImGui.SameLine(0, 0);
             ImGui.PushID(i);
-            ImGui.TableNextRow();
-            ImGui.TableNextColumn();
-            ImGui.TextUnformatted(ColorLabels[i]);
-
-            ImGui.TableNextColumn();
-            uint argb = Config.Colors[i];
-            var color = new Vector4(((argb >> 16) & 0xFF) / 255f, ((argb >> 8) & 0xFF) / 255f, (argb & 0xFF) / 255f, (argb >> 24) / 255f);
-            if (ImGui.ColorEdit4("##color", ref color, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoLabel | ImGuiColorEditFlags.AlphaBar))
+            var pos = ImGui.GetCursorScreenPos();
+            if (ImGui.InvisibleButton("##swatch", new Vector2(SwatchWidth, ImGui.GetFrameHeight() + 14))) ImGui.OpenPopup("picker");
+            bool isDefault = Config.Colors[i] == Config.DefaultColors[i];
+            if (ImGui.IsItemClicked(ImGuiMouseButton.Right) && !isDefault)
             {
-                static uint Byte(float v) => (uint)Math.Clamp(MathF.Round(v * 255), 0, 255);
-                Config.Colors[i] = (Byte(color.W) << 24) | (Byte(color.X) << 16) | (Byte(color.Y) << 8) | Byte(color.Z);
+                Config.Colors[i] = Config.DefaultColors[i];
                 changed = true;
             }
-            Tooltip("click to change the color of the damage bar and plot line");
+            Tooltip(ColorLabels[i] + (isDefault ? "" : "\nright-click to reset"));
+            float hover = Fade(ImGui.GetItemID(), ImGui.IsItemHovered());
+            var center = pos + new Vector2(SwatchWidth / 2, 12);
+            dl.AddCircleFilled(center, 9 + hover * 1.5f, C(Overlay.ToImGui(Config.Colors[i] | 0xFF000000)));
+            if (hover > 0.01f) dl.AddCircle(center, 12 + hover, C(Alpha(TextColor, (uint)(0x90 * hover))), 0, 1.5f);
+            var label = Measure(Overlay.BodyFont, 12, ColorShortLabels[i]);
+            Theme.Draw(dl, Overlay.BodyFont, 12, new Vector2(center.X - label.X / 2, pos.Y + 25), isDefault ? Hint : TextColor, ColorShortLabels[i]);
 
-            ImGui.TableNextColumn();
-            if (Config.Colors[i] != Config.DefaultColors[i])
+            if (ImGui.BeginPopup("picker"))
             {
-                if (ImGui.Button("Reset"))
+                uint argb = Config.Colors[i];
+                var color = new Vector4(((argb >> 16) & 0xFF) / 255f, ((argb >> 8) & 0xFF) / 255f, (argb & 0xFF) / 255f, (argb >> 24) / 255f);
+                ImGui.TextUnformatted(ColorLabels[i]);
+                if (ImGui.ColorPicker4("##pick", ref color, ImGuiColorEditFlags.AlphaBar | ImGuiColorEditFlags.NoSidePreview))
+                {
+                    static uint Byte(float v) => (uint)Math.Clamp(MathF.Round(v * 255), 0, 255);
+                    Config.Colors[i] = (Byte(color.W) << 24) | (Byte(color.X) << 16) | (Byte(color.Y) << 8) | Byte(color.Z);
+                    changed = true;
+                }
+                ImGui.BeginDisabled(Config.Colors[i] == Config.DefaultColors[i]);
+                if (Button("##reset_color", "Reset to default"))
                 {
                     Config.Colors[i] = Config.DefaultColors[i];
                     changed = true;
                 }
-            }
-            else
-            {
-                Colored("-", Hint);
+                ImGui.EndDisabled();
+                ImGui.EndPopup();
             }
             ImGui.PopID();
         }
-        ImGui.EndTable();
         return changed;
     }
 
-    static bool DrawDeveloperOptions(Frame frame)
+    static bool DrawHistory()
     {
-        if (!ImGui.TreeNode("Developer options"))
+        Section("Hunt history");
+        return SwitchRow("Record damage breakdown and buffs", ref Config.TrackCombat,
+            "hooks the game's hit marker for your hits (" + HitTracker.State + ")",
+            "Your hits, damage types and buff uptimes, shown in the hunt history.");
+    }
+
+    static bool DrawAdvanced(Frame frame)
+    {
+        ImGui.Dummy(new Vector2(0, 2));
+        if (!ImGui.TreeNode("Advanced"))
         {
             Backend.DebugRequested = false;
             return false;
         }
-        bool changed = Slider("Scan interval (s)", ref Config.ScanInterval, 0.05f, 1f, "%.2f",
+        bool changed = SliderRow("Scan interval", ref Config.ScanInterval, 0.05f, 1f, "%.2f s", Config.DefaultScanInterval,
             "how often the game memory is read (on its own thread)");
 
         string preview = "auto (game version)";
@@ -318,8 +344,9 @@ static class Settings
         {
             if (file == Config.MapOverride) preview = version;
         }
-        ImGui.SetNextItemWidth(ItemWidth);
-        if (ImGui.BeginCombo("Address map", preview))
+        Label("Address map", "force a map for testing; auto picks the one matching the game version", 220);
+        ImGui.SetNextItemWidth(s_right - ImGui.GetCursorPosX() - ButtonWidth("Reload maps") - 8);
+        if (ImGui.BeginCombo("##map", preview))
         {
             if (ImGui.Selectable("auto (game version)", Config.MapOverride == "") && Config.MapOverride != "")
             {
@@ -336,11 +363,10 @@ static class Settings
             }
             ImGui.EndCombo();
         }
-        Tooltip("force a map for testing; auto picks the one matching the game version");
-        ImGui.SameLine();
-        if (ImGui.Button("Reload maps")) Backend.RequestMapReload();
+        ImGui.SameLine(0, 8);
+        if (Button("##reload", "Reload maps")) Backend.RequestMapReload();
 
-        changed |= Check("Debug logs (re2_framework_log.txt)", ref Config.DebugLogs);
+        changed |= SwitchRow("Debug logs", ref Config.DebugLogs, "writes extra lines to re2_framework_log.txt");
         bool debugOpen = ImGui.TreeNode("Debug info");
         Backend.DebugRequested = debugOpen;
         if (debugOpen)
@@ -350,6 +376,117 @@ static class Settings
         }
         ImGui.TreePop();
         return changed;
+    }
+
+    static float ScreenX(float local) => ImGui.GetWindowPos().X + local - ImGui.GetScrollX();
+
+    // label on the left, then the cursor moves to the control column, or below the label when the control does not fit
+    static void Label(string text, string help = null, float controlWidth = 0, bool rightAligned = false)
+    {
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(text);
+        if (help != null) Tooltip(help);
+        float end = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X + ImGui.GetScrollX();
+        float x = rightAligned ? s_right - controlWidth : s_controlX;
+        if (end + 12 <= x && x + controlWidth <= s_right + 0.5f) ImGui.SameLine(x);
+        else ImGui.SetCursorPosX(rightAligned ? x : s_left + 16);
+    }
+
+    static float SwitchWidth => (ImGui.GetFrameHeight() - 8) * 1.8f;
+
+    static bool SwitchRow(string label, ref bool value, string help = null, string note = null)
+    {
+        Label(label, help, SwitchWidth, true);
+        bool changed = Switch("##" + label, ref value);
+        if (note != null)
+        {
+            ImGui.SetCursorPosY(ImGui.GetCursorPosY() - 6);
+            WithFont(Overlay.BodyFont, 13, () =>
+            {
+                ImGui.PushTextWrapPos(s_right - SwitchWidth - 12);
+                ImGui.PushStyleColor(ImGuiCol.Text, Hint);
+                ImGui.TextUnformatted(note);
+                ImGui.PopStyleColor();
+                ImGui.PopTextWrapPos();
+            });
+        }
+        return changed;
+    }
+
+    static bool ChipToggle(string label, ref bool value, string help)
+    {
+        if (!s_firstChip)
+        {
+            ImGui.SameLine(0, 6);
+            if (ImGui.GetCursorPosX() + ChipWidth(label) > s_right) ImGui.NewLine();
+        }
+        s_firstChip = false;
+        bool clicked = Chip("##chip_" + label, label, value);
+        Tooltip(help);
+        if (clicked) value = !value;
+        return clicked;
+    }
+
+    static bool SegmentedRow(string label, ref string value, string[] values, string[] labels, string help)
+    {
+        int index = Array.IndexOf(values, value);
+        if (index < 0) index = 1;
+        Label(label, help, SegmentedWidth(labels));
+        int next = Segmented("##" + label, labels, index);
+        if (next == index) return false;
+        value = values[next];
+        return true;
+    }
+
+    static bool SliderRow(string label, ref float value, float min, float max, string format, float fallback, string help = null)
+    {
+        Label(label, help, 160);
+        ImGui.SetNextItemWidth(s_right - ImGui.GetCursorPosX() - ResetWidth - 6);
+        bool changed = ImGui.SliderFloat("##" + label, ref value, min, max, format);
+        ImGui.SameLine(0, 6);
+        if (ResetIcon("##reset_" + label, MathF.Abs(value - fallback) > 0.001f))
+        {
+            value = fallback;
+            changed = true;
+        }
+        return changed;
+    }
+
+    static bool PercentRow(string label, ref float value, float min, float fallback)
+    {
+        float percent = value * 100;
+        if (!SliderRow(label, ref percent, min * 100, 100, "%.0f%%", fallback * 100)) return false;
+        value = percent / 100;
+        return true;
+    }
+
+    static bool IntSliderRow(string label, ref int value, int min, int max, string format, int fallback, string help = null)
+    {
+        Label(label, help, 160);
+        ImGui.SetNextItemWidth(s_right - ImGui.GetCursorPosX() - ResetWidth - 6);
+        bool changed = ImGui.SliderInt("##" + label, ref value, min, max, format);
+        ImGui.SameLine(0, 6);
+        if (ResetIcon("##reset_" + label, value != fallback))
+        {
+            value = fallback;
+            changed = true;
+        }
+        return changed;
+    }
+
+    static void Colored(string text, uint color)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, color);
+        ImGui.TextUnformatted(text);
+        ImGui.PopStyleColor();
+    }
+
+    static void Tooltip(string text)
+    {
+        if (!ImGui.IsItemHovered()) return;
+        ImGui.BeginTooltip();
+        ImGui.TextUnformatted(text);
+        ImGui.EndTooltip();
     }
 
     static void DrawDebug(Frame frame)
@@ -368,6 +505,7 @@ static class Settings
             {
                 Row("Status", string.Format(Invariant, "{0}  (frame {1})", frame.Status, frame.Sequence));
                 Row("Overlay drawing", Ms(Overlay.DrawMs) + " per frame (render thread)");
+                Row("Hit hook", HitTracker.Timing);
                 Row("Scan", string.Format(Invariant, "{0} every {1:F2} s, {2} reads (own thread)", Ms(info.ScanMs), Config.ScanInterval, info.Reads));
                 foreach (var (name, ms) in info.Parts) Row("   " + name, Ms(ms), Hint);
                 ImGui.EndTable();
@@ -379,7 +517,7 @@ static class Settings
         {
             if (BeginKeyValue("game"))
             {
-                foreach (var (key, value, level) in info.Game) Row(key, value, level == 0 ? 0 : level == 1 ? Warn : Bad);
+                foreach (var (key, value, level) in info.Game) Row(key, value, level == 0 ? 0 : level == 1 ? Yellow : Red);
                 ImGui.EndTable();
             }
             ImGui.TreePop();
@@ -402,7 +540,7 @@ static class Settings
             if (BeginKeyValue("overlay"))
             {
                 Row("Font", Overlay.FontStatus);
-                Row("Icons", string.Format(Invariant, "{0} in atlas, {1} failed", Overlay.IconCount, Overlay.IconErrors), Overlay.IconErrors > 0 ? Warn : 0);
+                Row("Icons", string.Format(Invariant, "{0} in atlas, {1} failed", Overlay.IconCount, Overlay.IconErrors), Overlay.IconErrors > 0 ? Yellow : 0);
                 ImGui.EndTable();
             }
             ImGui.TreePop();

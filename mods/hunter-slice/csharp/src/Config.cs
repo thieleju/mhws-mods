@@ -12,15 +12,18 @@ static class Config
     const double SaveDelaySeconds = 0.5;
 
     public static bool Enabled = true;
+    public static bool ShowOverlay = true;
     public static bool MoveMode;
-    public static int X;
-    public static int Y = 400;
-    public static int Width = 300;
-    public static float Scale = 1;
-    public static float TextScale = 1.1f;
-    public static float Opacity = 1;
-    public static float BackgroundOpacity = 0.8f;
-    public static float ScanInterval = 0.1f;
+    public const int DefaultX = 0, DefaultY = 400, DefaultWidth = 300, DefaultPlotSeconds = 10;
+    public const float DefaultScale = 1, DefaultTextScale = 1.2f, DefaultOpacity = 1, DefaultBackgroundOpacity = 0.8f, DefaultScanInterval = 0.1f;
+    public static int X = DefaultX;
+    public static int Y = DefaultY;
+    public static int Width = DefaultWidth;
+    public static float Scale = DefaultScale;
+    public static float TextScale = DefaultTextScale;
+    public static float Opacity = DefaultOpacity;
+    public static float BackgroundOpacity = DefaultBackgroundOpacity;
+    public static float ScanInterval = DefaultScanInterval;
     public static bool ShowDps = true;
     public static bool ShowDamage = true;
     public static bool ShowPlot = true;
@@ -35,11 +38,13 @@ static class Config
     public static bool ShowAffinity = true;
     public static string DpsStrategy = "RelativeToJoin";
     public static string PlotStrategy = "DamagePerSecond";
-    public static int PlotSamplingSeconds = 10;
+    public static int PlotSamplingSeconds = DefaultPlotSeconds;
     public static bool DiscardOldPlots;
-    public static int PlotWindowSeconds = 10;
+    public static int PlotWindowSeconds = DefaultPlotSeconds;
     public static string MapOverride = "";
     public static bool DebugLogs;
+    public static bool TrackCombat = true;
+    public static bool HistoryItems, HistorySongs, HistorySkills;
     public static Dictionary<string, string> NpcNames = DefaultNpcNames();
 
     public static readonly uint[] DefaultColors = [0xFFA74FFF, 0xFFF24891, 0xFF50C5B7, 0xFF49CFF5, 0xFFFF8040, 0xFFEBD5FF];
@@ -54,17 +59,6 @@ static class Config
         ["4"] = "Fabius", ["6"] = "Rosso", ["9"] = "Olivia", ["12"] = "Nadia", ["15"] = "Griffin",
         ["17"] = "Kai", ["25"] = "Mina", ["27"] = "Alessa", ["29"] = "Nightmist",
     };
-
-    public static void ResetAppearance()
-    {
-        X = 0;
-        Y = 400;
-        Width = 300;
-        Scale = 1;
-        TextScale = 1.1f;
-        Opacity = 1;
-        BackgroundOpacity = 0.8f;
-    }
 
     public static void MarkChanged()
     {
@@ -88,6 +82,7 @@ static class Config
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return;
             Enabled = Bool(root, "enabled", Enabled);
+            ShowOverlay = Bool(root, "show_overlay", ShowOverlay);
             MoveMode = Bool(root, "move_mode", MoveMode);
             X = Int(root, "x", X);
             Y = Int(root, "y", Y);
@@ -119,6 +114,10 @@ static class Config
             PlotWindowSeconds = Math.Max(1, Int(root, "plot_window_seconds", PlotWindowSeconds));
             MapOverride = Text(root, "map_override", MapOverride);
             DebugLogs = Bool(root, "debug_logs", DebugLogs);
+            TrackCombat = Bool(root, "track_combat", TrackCombat);
+            HistoryItems = Bool(root, "history_show_items", HistoryItems);
+            HistorySongs = Bool(root, "history_show_songs", HistorySongs);
+            HistorySkills = Bool(root, "history_show_skills", HistorySkills);
             for (int i = 0; i < Colors.Length; i++) Colors[i] = Color(root, ColorKeys[i], DefaultColors[i]);
 
             var names = DefaultNpcNames();
@@ -150,6 +149,7 @@ static class Config
                 w.WriteStartObject();
                 w.WriteNumber("config_version", Version);
                 w.WriteBoolean("enabled", Enabled);
+                w.WriteBoolean("show_overlay", ShowOverlay);
                 w.WriteBoolean("move_mode", MoveMode);
                 w.WriteNumber("x", X);
                 w.WriteNumber("y", Y);
@@ -178,6 +178,10 @@ static class Config
                 w.WriteNumber("plot_window_seconds", PlotWindowSeconds);
                 w.WriteString("map_override", MapOverride);
                 w.WriteBoolean("debug_logs", DebugLogs);
+                w.WriteBoolean("track_combat", TrackCombat);
+                w.WriteBoolean("history_show_items", HistoryItems);
+                w.WriteBoolean("history_show_songs", HistorySongs);
+                w.WriteBoolean("history_show_skills", HistorySkills);
                 for (int i = 0; i < Colors.Length; i++) w.WriteString(ColorKeys[i], "#" + Colors[i].ToString("X8", CultureInfo.InvariantCulture));
                 w.WriteStartObject("npc_names");
                 foreach (var (id, name) in NpcNames) w.WriteString(id, name);

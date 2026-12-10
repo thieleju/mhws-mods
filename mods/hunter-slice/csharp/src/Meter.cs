@@ -18,7 +18,9 @@ static class Meter
 
     public static int PlotVersion;
 
-    public static MeterView Current => s_snapshot ?? s_view;
+    // the finished quest stays on screen until the hunter is back in a hub, a new quest starts or a free hunt deals damage
+    public static bool ShowingResult => s_snapshot != null && !s_view.Players.Exists(p => p.Damage > 0);
+    public static MeterView Current => ShowingResult ? s_snapshot : s_view;
     public static IEnumerable<MeterPlayer> Members => s_members.Values;
 
     static MeterView NewView() => new() { TimeElapsed = GameState.TimeElapsed };
@@ -243,6 +245,7 @@ static class Meter
 
     public static void HandleQuestStart(Quest quest)
     {
+        Combat.Start();
         s_snapshot = null;
         ResetMembers();
         AddCurrentParty();
@@ -255,7 +258,7 @@ static class Meter
         s_view.TimeElapsed = timeElapsed;
         Recalculate();
         foreach (var player in s_view.Players) AddTimelinePoint(player, true);
-        History.Record(quest, s_view, s_departed);
+        History.Record(quest, s_view, s_departed, Combat.Finish(timeElapsed));
         s_snapshot = s_view;
         s_members.Clear();
         s_departed.Clear();
@@ -266,7 +269,7 @@ static class Meter
     public static void HandleStageUpdate()
     {
         if (GameState.Quest != null) return;
-        s_snapshot = null;
+        if (Player.InHub) s_snapshot = null;
         ResetMembers();
         AddCurrentParty();
         s_view.MaxDeaths = 0;

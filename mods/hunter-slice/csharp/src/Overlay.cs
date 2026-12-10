@@ -49,7 +49,7 @@ static class Overlay
     {
         HandleDrag();
         EnsureFonts();
-        if (!Config.Enabled) return;
+        if (!Config.Enabled || !Config.ShowOverlay && !Config.MoveMode) return;
         if (Config.MoveMode) frame = Preview.Get();
         bool measure = Backend.DebugRequested;
         if (!measure) DrawMs = -1;
@@ -63,7 +63,7 @@ static class Overlay
             if (now < s_noticeUntil)
             {
                 DrawNotice(dl, [
-                    "Hunter Slice: game version " + frame.UnsupportedVersion + " is not supported yet",
+                    "HunterSlice: game version " + frame.UnsupportedVersion + " is not supported yet",
                     "No address map MonsterHunterWilds." + frame.UnsupportedVersion + ".map found.",
                     "Copy it from HunterPie's Address folder to reframework/data/hunter_slice/maps.",
                 ]);
@@ -83,6 +83,7 @@ static class Overlay
     {
         if (Config.MoveMode) return true;
         if (frame.Status != "ok") return false;
+        if (frame.ShowingResult) return true;
         if (Config.HideWhenUiOpen && frame.HudOpen) return false;
         if (Config.OnlyInHuntingZone && !(frame.InHuntingZone || frame.InQuest)) return false;
         return true;
@@ -440,7 +441,12 @@ static class Overlay
         float nameH = Measure(s_regular, 14 * s, name != "" ? name : "A").Y;
         float areaTop = top + 5 * s + levelH;
         float areaH = innerH - 10 * s - levelH;
-        Text(dl, s_regular, 14 * s, nameX, areaTop + (areaH - nameH) / 2, Col(White50), name);
+        float nameY = areaTop + (areaH - nameH) / 2;
+        Text(dl, s_regular, 14 * s, nameX, nameY, Col(White50), name);
+        // second pass slightly offset: a weight between Regular and Medium
+        ImGui.PushFont(s_regular, FontSize(14 * s));
+        dl.AddText(new Vector2(MathF.Round(nameX) + 0.4f * s, MathF.Round(nameY)), Col(White50), name);
+        ImGui.PopFont();
 
         s_opacity = savedOpacity;
     }
@@ -628,6 +634,8 @@ static class Overlay
     }
 
     public static ImFontPtr TitleFont => s_semibold;
+    public static ImFontPtr BodyFont => s_regular;
+    public static ImFontPtr MediumFont => s_medium;
 
     public static void WeaponIcon(ImDrawListPtr dl, int weapon, float x, float y, float size)
     {
@@ -635,6 +643,13 @@ static class Overlay
     }
 
     // config colors are ARGB, ImGui wants ABGR
+    // the meter's graph fill, so the hunt history uses the same colors
+    public static uint PlotFill(int colorIndex, float alpha)
+    {
+        uint argb = Config.Colors[Math.Clamp(colorIndex, 0, Config.Colors.Length - 1)];
+        return ToImGui(Analogous(argb & 0xFFFFFF) | ((uint)Math.Clamp(alpha * (argb >> 24), 0, 255) << 24));
+    }
+
     public static uint ToImGui(uint argb) =>
         (argb & 0xFF00FF00) | ((argb & 0xFF) << 16) | ((argb >> 16) & 0xFF);
 
